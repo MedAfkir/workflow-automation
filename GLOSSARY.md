@@ -7,12 +7,20 @@ An orchestration engine: a **Workflow** is a graph of **Tasks**, and each run of
 ### Definitions
 
 **Workflow**:
-A named definition of **Tasks** and the dependencies between them.
+A named definition of **Tasks** and the **Dependencies** between them.
 _Avoid_: pipeline, flow
 
 **Task**:
-One step of a **Workflow**, carried out by a plugin. A Task starts once every Task it depends on has finished.
+One step of a **Workflow**, carried out by a plugin. A Task starts once all its **Dependencies** have finished.
 _Avoid_: step, job, node
+
+**Dependency**:
+A **Task** that another Task waits for before it starts.
+_Avoid_: predecessor, upstream task, prerequisite
+
+**Implicit dependency**:
+The **Dependency** a **Task** gets on the Task declared just before it when it says nothing about its Dependencies. The first Task has none, and a Task that declares an empty list has none either: it starts right away.
+_Avoid_: default dependency, sequential link
 
 **Flowable task**:
 A **Task** that steers the run instead of doing work itself: it starts **Child task runs** (ForEach, If, Switch) or holds back its dependents (Wait).
