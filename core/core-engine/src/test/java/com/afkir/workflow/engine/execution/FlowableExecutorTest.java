@@ -17,12 +17,7 @@ import com.afkir.workflow.plugin.builtin.task.Wait;
 import com.afkir.workflow.plugin.runtime.RunContext;
 import com.afkir.workflow.plugin.meta.Plugin;
 import com.afkir.workflow.domain.execution.Execution;
-import com.afkir.workflow.domain.namespace.NamespaceKey;
-import com.afkir.workflow.domain.task.TaskDefinition;
-import com.afkir.workflow.domain.task.TaskId;
-import com.afkir.workflow.domain.workflow.WorkflowDefinition;
 import com.afkir.workflow.domain.workflow.WorkflowId;
-import com.afkir.workflow.domain.workflow.WorkflowRevision;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -35,6 +30,8 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.contextFor;
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.task;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -61,7 +58,7 @@ class FlowableExecutorTest {
 
     @Test
     void if_with_true_condition_spawns_then_branch() {
-        var step = flowableStep("io.workflowplatform.builtin.If", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
                 "condition", "true",
                 "then", List.of(Map.of(
                         "id", "log_yes",
@@ -75,7 +72,7 @@ class FlowableExecutorTest {
                 ))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(result).isInstanceOf(StepResult.Spawn.class);
         var spawn = (StepResult.Spawn) result;
@@ -85,13 +82,13 @@ class FlowableExecutorTest {
 
     @Test
     void if_with_false_condition_spawns_else_branch() {
-        var step = flowableStep("io.workflowplatform.builtin.If", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
                 "condition", "false",
                 "then", List.of(Map.of("id", "log_yes", "type", "io.workflowplatform.builtin.Log", "config", Map.of())),
                 "else", List.of(Map.of("id", "log_no", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var spawn = (StepResult.Spawn) result;
         assertThat(spawn.children()).hasSize(1);
@@ -101,14 +98,14 @@ class FlowableExecutorTest {
     @Test
     void if_with_pebble_template_resolves_to_branch() {
         
-        var step = flowableStep("io.workflowplatform.builtin.If", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
                 "condition", "{{ inputs.flag }}",
                 "then", List.of(Map.of("id", "yes", "type", "io.workflowplatform.builtin.Log", "config", Map.of())),
                 "else", List.of(Map.of("id", "no", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
         var exec = executionWithInputs(Map.of("flag", "true"));
 
-        var result = executor.execute(step, freshPlan(step), exec, UUID.randomUUID());
+        var result = executor.execute(step, context(exec));
 
         var spawn = (StepResult.Spawn) result;
         assertThat(spawn.children().get(0).taskDef().id().value()).isEqualTo("yes");
@@ -116,13 +113,13 @@ class FlowableExecutorTest {
 
     @Test
     void if_with_empty_branch_returns_complete() {
-        var step = flowableStep("io.workflowplatform.builtin.If", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
                 "condition", "true",
                 "then", List.of(),
                 "else", List.of(Map.of("id", "no", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(result).isInstanceOf(StepResult.Continue.class);
         var cont = (StepResult.Continue) result;
@@ -132,7 +129,7 @@ class FlowableExecutorTest {
     @Test
     void if_subtask_configs_are_NOT_templated_at_evaluation_time() {
         
-        var step = flowableStep("io.workflowplatform.builtin.If", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
                 "condition", "true",
                 "then", List.of(Map.of(
                         "id", "log",
@@ -141,7 +138,7 @@ class FlowableExecutorTest {
                 ))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var spawn = (StepResult.Spawn) result;
         var childConfig = spawn.children().get(0).taskDef().config();
@@ -150,7 +147,7 @@ class FlowableExecutorTest {
 
     @Test
     void foreach_emits_one_step_per_iteration_with_value_and_index_overrides() {
-        var step = flowableStep("io.workflowplatform.builtin.ForEach", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.ForEach", Map.of(
                 "values", List.of("a", "b", "c"),
                 "concurrency", 1,
                 "tasks", List.of(Map.of(
@@ -160,7 +157,7 @@ class FlowableExecutorTest {
                 ))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var children = ((StepResult.Spawn) result).children();
         assertThat(children).hasSize(3);
@@ -180,13 +177,13 @@ class FlowableExecutorTest {
 
     @Test
     void foreach_children_inherit_parent_task_run_id() {
-        var step = flowableStep("io.workflowplatform.builtin.ForEach", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.ForEach", Map.of(
                 "values", List.of(1, 2),
                 "tasks", List.of(Map.of("id", "log", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
         var parentTaskRunId = UUID.randomUUID();
 
-        var result = executor.execute(step, freshPlan(step), execution(), parentTaskRunId);
+        var result = executor.execute(step, contextFor(execution(), parentTaskRunId));
 
         var children = ((StepResult.Spawn) result).children();
         assertThat(children).allSatisfy(child ->
@@ -196,13 +193,13 @@ class FlowableExecutorTest {
     @Test
     void foreach_propagates_concurrency_into_spawn_for_step_executor_to_consume() {
         
-        var step = flowableStep("io.workflowplatform.builtin.ForEach", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.ForEach", Map.of(
                 "values", List.of("a", "b", "c"),
                 "concurrency", 5,
                 "tasks", List.of(Map.of("id", "log", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var spawn = (StepResult.Spawn) result;
         assertThat(spawn.concurrency()).isEqualTo(5);
@@ -212,12 +209,12 @@ class FlowableExecutorTest {
     @Test
     void if_propagates_null_concurrency_so_branches_run_sequentially() {
         
-        var step = flowableStep("io.workflowplatform.builtin.If", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
                 "condition", "true",
                 "then", List.of(Map.of("id", "a", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var spawn = (StepResult.Spawn) result;
         assertThat(spawn.concurrency()).isNull();
@@ -225,24 +222,24 @@ class FlowableExecutorTest {
 
     @Test
     void foreach_with_empty_values_returns_spawn_of_zero_children() {
-        var step = flowableStep("io.workflowplatform.builtin.ForEach", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.ForEach", Map.of(
                 "values", List.of(),
                 "tasks", List.of(Map.of("id", "log", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(((StepResult.Spawn) result).children()).isEmpty();
     }
 
     @Test
     void wait_returns_step_result_wait_with_resolved_instant() {
-        var step = flowableStep("io.workflowplatform.builtin.Wait", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Wait", Map.of(
                 "duration", "PT5M"
         ));
         var before = Instant.now();
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(result).isInstanceOf(StepResult.Wait.class);
         var wait = (StepResult.Wait) result;
@@ -254,11 +251,11 @@ class FlowableExecutorTest {
     @Test
     void wait_with_invalid_duration_returns_INVALID_CONFIG_fail() {
         
-        var step = flowableStep("io.workflowplatform.builtin.Wait", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Wait", Map.of(
                 "duration", "PT0S"
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(result).isInstanceOf(StepResult.Fail.class);
         var fail = (StepResult.Fail) result;
@@ -267,7 +264,7 @@ class FlowableExecutorTest {
 
     @Test
     void switch_spawns_the_branch_matching_the_value() {
-        var step = flowableStep("io.workflowplatform.builtin.Switch", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Switch", Map.of(
                 "value", "OK",
                 "cases", Map.of(
                         "OK", List.of(Map.of(
@@ -284,7 +281,7 @@ class FlowableExecutorTest {
                         "config", Map.of("message", "default")))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var spawn = (StepResult.Spawn) result;
         assertThat(spawn.children()).hasSize(1);
@@ -295,14 +292,14 @@ class FlowableExecutorTest {
 
     @Test
     void switch_falls_back_to_default_when_no_case_matches() {
-        var step = flowableStep("io.workflowplatform.builtin.Switch", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Switch", Map.of(
                 "value", "WHATEVER",
                 "cases", Map.of(
                         "OK", List.of(Map.of("id", "log_ok", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))),
                 "default", List.of(Map.of("id", "log_default", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var spawn = (StepResult.Spawn) result;
         assertThat(spawn.children()).hasSize(1);
@@ -311,13 +308,13 @@ class FlowableExecutorTest {
 
     @Test
     void switch_with_no_match_and_no_default_returns_complete_echoing_the_value() {
-        var step = flowableStep("io.workflowplatform.builtin.Switch", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Switch", Map.of(
                 "value", "NOPE",
                 "cases", Map.of(
                         "OK", List.of(Map.of("id", "log_ok", "type", "io.workflowplatform.builtin.Log", "config", Map.of())))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(result).isInstanceOf(StepResult.Continue.class);
         var cont = (StepResult.Continue) result;
@@ -326,7 +323,7 @@ class FlowableExecutorTest {
 
     @Test
     void switch_resolves_pebble_value_before_matching() {
-        var step = flowableStep("io.workflowplatform.builtin.Switch", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Switch", Map.of(
                 "value", "{{ inputs.status }}",
                 "cases", Map.of(
                         "ACTIVE", List.of(Map.of("id", "on", "type", "io.workflowplatform.builtin.Log", "config", Map.of())),
@@ -334,7 +331,7 @@ class FlowableExecutorTest {
         ));
         var exec = executionWithInputs(Map.of("status", "ACTIVE"));
 
-        var result = executor.execute(step, freshPlan(step), exec, UUID.randomUUID());
+        var result = executor.execute(step, context(exec));
 
         var spawn = (StepResult.Spawn) result;
         assertThat(spawn.children().get(0).taskDef().id().value()).isEqualTo("on");
@@ -343,7 +340,7 @@ class FlowableExecutorTest {
     @Test
     void switch_subtask_configs_in_cases_are_NOT_templated_at_evaluation_time() {
         
-        var step = flowableStep("io.workflowplatform.builtin.Switch", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Switch", Map.of(
                 "value", "OK",
                 "cases", Map.of(
                         "OK", List.of(Map.of(
@@ -352,7 +349,7 @@ class FlowableExecutorTest {
                                 "config", Map.of("message", "{{ value }}"))))
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         var spawn = (StepResult.Spawn) result;
         var childConfig = spawn.children().get(0).taskDef().config();
@@ -361,12 +358,12 @@ class FlowableExecutorTest {
 
     @Test
     void runnable_plugin_dispatched_to_flowable_executor_throws_illegal_state() {
-        var step = flowableStep("io.workflowplatform.builtin.Log", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.Log", Map.of(
                 "message", "hi"
         ));
 
         assertThatThrownBy(() ->
-                executor.execute(step, freshPlan(step), execution(), UUID.randomUUID()))
+                executor.execute(step, context(execution())))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("not a FlowableTask");
     }
@@ -381,9 +378,9 @@ class FlowableExecutorTest {
                 ns -> RunContextImpl.noopSecrets(),
                 noopSink()
         );
-        var step = flowableStep("test.ThrowingFlowable", Map.of());
+        var step = task("flowable", "test.ThrowingFlowable", Map.of());
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(result).isInstanceOf(StepResult.Fail.class);
         assertThat(((StepResult.Fail) result).code()).isEqualTo("FLOWABLE_FAILED");
@@ -398,12 +395,12 @@ class FlowableExecutorTest {
                 ns -> RunContextImpl.noopSecrets(),
                 noopSink()
         );
-        var step = flowableStep("io.workflowplatform.builtin.If", Map.of(
+        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
                 "condition", "true",
                 "then", List.of()
         ));
 
-        var result = executor.execute(step, freshPlan(step), execution(), UUID.randomUUID());
+        var result = executor.execute(step, context(execution()));
 
         assertThat(result).isInstanceOf(StepResult.Fail.class);
         assertThat(((StepResult.Fail) result).code()).isEqualTo("TEMPLATE_RESOLUTION_FAILED");
@@ -417,11 +414,6 @@ class FlowableExecutorTest {
         return event -> {  };
     }
 
-    private ScheduledStep flowableStep(String type, Map<String, Object> config) {
-        var def = TaskDefinition.of(new TaskId("flowable"), type, config, null, null);
-        return ScheduledStep.root(def);
-    }
-
     private Execution execution() {
         return executionWithInputs(Map.of());
     }
@@ -431,18 +423,8 @@ class FlowableExecutorTest {
                 "MANUAL", null, inputs);
     }
 
-    private ExecutionGraph freshPlan(ScheduledStep step) {
-        var def = WorkflowDefinition.of(
-                new NamespaceKey("test", "wf"),
-                "desc", Map.of(), Map.of(),
-                List.of(step.taskDef()),
-                List.of(), List.of()
-        );
-        var revision = new WorkflowRevision(
-                UUID.randomUUID(), WorkflowId.generate(), 1,
-                "yaml: not used", def, "hash", Instant.now()
-        );
-        return ExecutionGraph.resume(execution(), revision, List.of());
+    private static ExecutionContext context(Execution execution) {
+        return contextFor(execution, UUID.randomUUID());
     }
 
     private static final class StubTemplateRenderer implements TemplateRenderer {

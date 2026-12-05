@@ -8,8 +8,6 @@ import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
 import com.afkir.workflow.domain.execution.ExecutionState;
 import com.afkir.workflow.domain.execution.TaskRunRepository;
-import com.afkir.workflow.domain.execution.TaskRunState;
-import com.afkir.workflow.domain.task.ErrorHandling;
 import com.afkir.workflow.domain.workflow.WorkflowRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,13 +15,13 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.StructuredTaskScope;
 import java.util.concurrent.StructuredTaskScope.Joiner;
 import java.util.concurrent.TimeUnit;
@@ -61,18 +59,13 @@ public class WorkflowRunner {
                         "WorkflowRevision not found: " + revisionId));
 
         var existingRuns = taskRunRepository.findByExecutionIdOrderBySequence(executionId);
+        var sequence = TaskRunSequence.after(existingRuns);
+        var planner = new ExecutionPlanner(taskRunRepository, sequence);
+        planner.open(execution, revision, existingRuns);
 
-        for (var existing : existingRuns) {
-            if (existing.isRoot() && existing.state() == TaskRunState.WAITING) {
-                taskRunRepository.save(existing.succeeded(Map.of()));
-            }
-        }
-
-        var graph = ExecutionGraph.resume(execution, revision, existingRuns);
-
+        var concurrencyMax = revision.definition().concurrency().max();
         log.info("Starting/resuming execution {} (errorHandling={}, concurrency.max={})",
-                executionId, graph.errorHandling(),
-                revision.definition().concurrency().max());
+                executionId, revision.definition().errorHandling(), concurrencyMax);
 
         var workingExecution = execution.state() == ExecutionState.CREATED
                 ? saveExecutionState(execution.started())
@@ -81,11 +74,9 @@ public class WorkflowRunner {
         var cancellation = new CancellationToken();
         var leaseRenewer = startLeaseRenewer(executionId, lease, cancellation);
 
-        var concurrencyMax = revision.definition().concurrency().max();
-        Semaphore concurrencyLimit = concurrencyMax == null ? null : new Semaphore(concurrencyMax);
-
         try {
-            return loop(graph, workingExecution, cancellation, concurrencyLimit);
+            runTaskRuns(planner, sequence, cancellation, concurrencyMax);
+            return conclude(planner, workingExecution, cancellation);
         } finally {
             leaseRenewer.shutdown();
             try {
@@ -96,187 +87,98 @@ public class WorkflowRunner {
         }
     }
 
-    private Execution loop(ExecutionGraph graph,
-                           Execution workingExecution,
-                           CancellationToken cancellation,
-                           Semaphore concurrencyLimit) {
-        
-        Instant suspendUntil = null;
-
-        while (!graph.isComplete() && !cancellation.isCancelled()) {
-
-            while (graph.hasPendingChildren() && !cancellation.isCancelled()) {
-                var child = graph.nextChild().orElseThrow();
-                var childResult = stepExecutor.execute(child, graph, workingExecution, cancellation);
-                var childAction = handleChildResult(child, childResult, graph);
-                if (childAction.terminal != null) {
-                    return saveExecutionState(childAction.terminal);
-                }
-                if (childAction.suspendUntil != null) {
-                    suspendUntil = laterOf(suspendUntil, childAction.suspendUntil);
-                }
-            }
-            if (cancellation.isCancelled()) break;
-
-            if (suspendUntil != null) break;
-
-            var ready = graph.nextReady();
-            if (ready.isEmpty() && graph.inFlight().isEmpty()) {
-                
-                break;
-            }
-
-            var batchSuspend = dispatchBatch(ready, graph, workingExecution, cancellation, concurrencyLimit);
-            if (batchSuspend.terminal != null) {
-                return saveExecutionState(batchSuspend.terminal);
-            }
-            if (batchSuspend.suspendUntil != null) {
-                suspendUntil = laterOf(suspendUntil, batchSuspend.suspendUntil);
-            }
-        }
-
-        if (cancellation.isCancelled()) {
-            log.info("Execution {} cancelled (lease lost or kill requested)",
-                    graph.executionId());
-            return saveExecutionState(workingExecution.killRequested());
-        }
-        if (suspendUntil != null) {
-            log.info("Execution {} suspending until {}", graph.executionId(), suspendUntil);
-            return saveExecutionState(workingExecution.suspended(suspendUntil));
-        }
-        if (graph.hasFailures()) {
-            log.warn("Execution {} completed with failures", graph.executionId());
-            return saveExecutionState(workingExecution.failed("One or more tasks failed"));
-        }
-        log.info("Execution {} completed successfully", graph.executionId());
-        return saveExecutionState(workingExecution.succeeded(graph.finalOutputs()));
-    }
-
-    private LoopAction dispatchBatch(Set<ScheduledStep> ready,
-                                      ExecutionGraph graph,
-                                      Execution workingExecution,
-                                      CancellationToken cancellation,
-                                      Semaphore concurrencyLimit) {
-        Joiner<StepResult, ?> joiner = graph.errorHandling() == ErrorHandling.FAIL_FAST
-                ? Joiner.<StepResult>awaitAllSuccessfulOrThrow()
-                : Joiner.<StepResult>awaitAll();
-        try (var scope = StructuredTaskScope.open(joiner,
-                cfg -> cfg.withName("workflow-batch")
+    /**
+     * Starts every ready Task run up to {@code concurrencyMax} in flight, records each one as
+     * it completes, and returns once nothing is in flight and nothing is ready, or once
+     * cancelled and the Task runs in flight have completed. The planner and the in-flight
+     * count are only ever touched on this thread.
+     */
+    private void runTaskRuns(ExecutionPlanner planner,
+                             TaskRunSequence sequence,
+                             CancellationToken cancellation,
+                             Integer concurrencyMax) {
+        var completions = new LinkedBlockingQueue<Completion>();
+        try (var scope = StructuredTaskScope.open(Joiner.<Object>awaitAll(),
+                cfg -> cfg.withName("execution-task-runs")
                           .withThreadFactory(Thread.ofVirtual().factory()))) {
-            return forkAwaitProcess(scope, ready, graph, workingExecution,
-                    cancellation, concurrencyLimit);
-        }
-    }
-
-    private LoopAction forkAwaitProcess(StructuredTaskScope<? super StepResult, ?> scope,
-                                         Set<ScheduledStep> ready,
-                                         ExecutionGraph graph,
-                                         Execution workingExecution,
-                                         CancellationToken cancellation,
-                                         Semaphore concurrencyLimit) {
-        
-        var forks = new LinkedHashMap<ScheduledStep, StructuredTaskScope.Subtask<? extends StepResult>>();
-        for (var step : ready) {
-            graph.markInFlight(step.taskDef().id());
-            StructuredTaskScope.Subtask<? extends StepResult> subtask = scope.fork(() -> {
-                if (concurrencyLimit != null) concurrencyLimit.acquire();
-                try {
-                    return stepExecutor.execute(step, graph, workingExecution, cancellation);
-                } finally {
-                    if (concurrencyLimit != null) concurrencyLimit.release();
-                }
-            });
-            forks.put(step, subtask);
-        }
-
-        try {
-            scope.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            cancellation.cancel();
-            return LoopAction.terminal(workingExecution.killRequested());
-        } catch (StructuredTaskScope.FailedException e) {
-            
-        }
-
-        return processForks(forks, graph, workingExecution, cancellation);
-    }
-
-    private LoopAction processForks(Map<ScheduledStep, StructuredTaskScope.Subtask<? extends StepResult>> forks,
-                                     ExecutionGraph graph,
-                                     Execution workingExecution,
-                                     CancellationToken cancellation) {
-        Instant batchSuspend = null;
-        String failureMessage = null;
-
-        for (var entry : forks.entrySet()) {
-            var step = entry.getKey();
-            var subtask = entry.getValue();
-            var taskId = step.taskDef().id();
-
-            if (subtask.state() == StructuredTaskScope.Subtask.State.SUCCESS) {
-                StepResult result = subtask.get();
-                switch (result) {
-                    case StepResult.Continue c -> graph.recordCompletion(taskId, c.outputs());
-                    case StepResult.Spawn s -> {
-                        
-                        graph.recordCompletion(taskId, Map.of("spawned", s.children().size()));
-                        graph.enqueueAllChildrenFirst(s.children());
-                    }
-                    case StepResult.Wait w -> {
-                        graph.recordCompletion(taskId, Map.of("waiting", true));
-                        batchSuspend = laterOf(batchSuspend, w.until());
-                    }
-                    case StepResult.Fail f -> {
-                        graph.recordFailure(taskId);
-                        if (!step.taskDef().allowFailure() && failureMessage == null) {
-                            failureMessage = "Task " + taskId.value() + " failed: " + f.message();
+            int inFlight = 0;
+            try {
+                while (true) {
+                    if (!cancellation.isCancelled()) {
+                        for (var step : planner.ready()) {
+                            if (concurrencyMax != null && inFlight >= concurrencyMax) break;
+                            var started = planner.start(step);
+                            scope.fork(() -> {
+                                completions.add(work(started, sequence, cancellation));
+                            });
+                            inFlight++;
                         }
                     }
-                    case StepResult.Cancel ignored -> {
-                        graph.recordFailure(taskId);
-                        cancellation.cancel();
+                    if (inFlight == 0) break;
+                    var completion = nextCompletion(completions, planner.nextWake());
+                    if (completion != null) {
+                        inFlight--;
+                        planner.record(completion.started(), completion.outcome());
                     }
                 }
-            } else if (subtask.state() == StructuredTaskScope.Subtask.State.FAILED) {
-                graph.recordFailure(taskId);
-                if (!step.taskDef().allowFailure() && failureMessage == null) {
-                    var ex = subtask.exception();
-                    failureMessage = "Task " + taskId.value() + " threw: " + ex.getMessage();
-                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                cancellation.cancel();
             }
-            
+            try {
+                scope.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
-
-        if (failureMessage != null && graph.errorHandling() == ErrorHandling.FAIL_FAST) {
-            return LoopAction.terminal(workingExecution.failed(failureMessage));
+        // Task runs the closing scope interrupted still posted how they ended.
+        for (Completion left; (left = completions.poll()) != null; ) {
+            planner.record(left.started(), left.outcome());
         }
-        return batchSuspend == null ? LoopAction.continueLoop() : LoopAction.suspend(batchSuspend);
     }
 
-    private LoopAction handleChildResult(ScheduledStep child, StepResult result, ExecutionGraph graph) {
-        return switch (result) {
-            case StepResult.Continue ignored -> LoopAction.continueLoop();
-            case StepResult.Spawn s -> {
-                graph.enqueueAllChildrenFirst(s.children());
-                yield LoopAction.continueLoop();
+    private Completion work(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
+        try {
+            return stepExecutor.execute(started, sequence, cancellation);
+        } catch (Throwable t) {
+            log.error("Task run {} of task {} crashed: {}",
+                    started.taskRun().id(), started.task().id().value(), t.toString(), t);
+            return new Completion(started, new Outcome.Crashed(t));
+        }
+    }
+
+    /** The next completion, or null once {@code wake} has passed without one. */
+    private static Completion nextCompletion(BlockingQueue<Completion> completions,
+                                             Optional<Instant> wake) throws InterruptedException {
+        if (wake.isEmpty()) {
+            return completions.take();
+        }
+        var timeout = Duration.between(Instant.now(), wake.get());
+        return completions.poll(Math.max(0, timeout.toMillis()), TimeUnit.MILLISECONDS);
+    }
+
+    private Execution conclude(ExecutionPlanner planner,
+                               Execution workingExecution,
+                               CancellationToken cancellation) {
+        var executionId = workingExecution.id();
+        if (cancellation.isCancelled()) {
+            log.info("Execution {} cancelled (lease lost or kill requested)", executionId);
+            return saveExecutionState(workingExecution.killRequested());
+        }
+        return switch (planner.verdict()) {
+            case Verdict.Succeeded succeeded -> {
+                log.info("Execution {} completed successfully", executionId);
+                yield saveExecutionState(workingExecution.succeeded(succeeded.outputs()));
             }
-            case StepResult.Wait w -> LoopAction.suspend(w.until());
-            case StepResult.Fail f -> {
-                String msg = "Child task " + child.taskDef().id().value() +
-                        " failed: " + f.message();
-                yield LoopAction.terminal(
-                        executionRepository.findById(graph.executionId()).orElseThrow().failed(msg));
+            case Verdict.Failed failed -> {
+                log.warn("Execution {} failed: {}", executionId, failed.reason());
+                yield saveExecutionState(workingExecution.failed(failed.reason()));
             }
-            case StepResult.Cancel ignored -> LoopAction.terminal(
-                    executionRepository.findById(graph.executionId()).orElseThrow().killRequested());
+            case Verdict.Suspended suspended -> {
+                log.info("Execution {} suspending until {}", executionId, suspended.until());
+                yield saveExecutionState(workingExecution.suspended(suspended.until()));
+            }
         };
-    }
-
-    private static Instant laterOf(Instant a, Instant b) {
-        if (a == null) return b;
-        if (b == null) return a;
-        return a.isAfter(b) ? a : b;
     }
 
     private ScheduledExecutorService startLeaseRenewer(ExecutionId executionId,
@@ -311,11 +213,5 @@ public class WorkflowRunner {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     protected Execution saveExecutionState(Execution exec) {
         return executionRepository.save(exec);
-    }
-
-    private record LoopAction(Execution terminal, Instant suspendUntil) {
-        static LoopAction continueLoop() { return new LoopAction(null, null); }
-        static LoopAction terminal(Execution exec) { return new LoopAction(exec, null); }
-        static LoopAction suspend(Instant until) { return new LoopAction(null, until); }
     }
 }

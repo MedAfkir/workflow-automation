@@ -1,0 +1,52 @@
+package com.afkir.workflow.engine.execution;
+
+import com.afkir.workflow.domain.execution.TaskRun;
+
+import java.time.Instant;
+import java.util.Map;
+
+/**
+ * What one {@link StartedTaskRun} ended with, as a worker hands it back to the
+ * {@link ExecutionPlanner}. Every Task run the planner starts ends with exactly one Outcome,
+ * including a worker that threw ({@link Crashed}).
+ */
+public sealed interface Outcome {
+
+    /** The Task ran to completion; {@code outputs} feed the Tasks that depend on it. */
+    record Succeeded(Map<String, Object> outputs, Map<String, Object> resolvedInputs)
+            implements Outcome {
+        public Succeeded {
+            outputs = outputs == null ? Map.of() : Map.copyOf(outputs);
+            resolvedInputs = resolvedInputs == null ? Map.of() : Map.copyOf(resolvedInputs);
+        }
+    }
+
+    /** The Task reported a failure; retries, if any, were already spent by the worker. */
+    record Failed(String code, String message, Map<String, Object> resolvedInputs)
+            implements Outcome {
+        public Failed {
+            resolvedInputs = resolvedInputs == null ? Map.of() : Map.copyOf(resolvedInputs);
+        }
+    }
+
+    record WaitUntil(Instant until) implements Outcome {
+    }
+
+    /** The worker threw instead of returning an Outcome. */
+    record Crashed(Throwable cause) implements Outcome {
+    }
+
+    /**
+     * The given RUNNING Task run, ended by this Outcome: SUCCESS, FAILED (with code
+     * {@code UNEXPECTED_ERROR} for a crash) or Waiting. Not saved.
+     */
+    default TaskRun endedOn(TaskRun taskRun) {
+        return switch (this) {
+            case Succeeded s -> taskRun.withInputs(s.resolvedInputs()).succeeded(s.outputs());
+            case Failed f -> taskRun.withInputs(f.resolvedInputs()).failed(f.code(), f.message());
+            case WaitUntil ignored -> taskRun.waiting();
+            case Crashed c -> taskRun.failed("UNEXPECTED_ERROR",
+                    c.cause().getClass().getSimpleName() + ": " + c.cause().getMessage());
+        };
+    }
+}

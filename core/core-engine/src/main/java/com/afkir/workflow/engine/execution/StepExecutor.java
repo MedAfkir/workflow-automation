@@ -2,15 +2,15 @@ package com.afkir.workflow.engine.execution;
 
 import com.afkir.workflow.engine.plugin.PluginRegistry;
 import com.afkir.workflow.engine.runtime.CancellationToken;
-import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunRepository;
-import com.afkir.workflow.domain.task.RetryPolicy;
+import com.afkir.workflow.domain.task.TaskDefinition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
@@ -38,145 +38,138 @@ public class StepExecutor {
         this.taskRunRepository = taskRunRepository;
     }
 
-    public StepResult execute(ScheduledStep step,
-                              ExecutionGraph graph,
-                              Execution execution,
-                              CancellationToken cancellation) {
-        var plugin = registry.require(step.taskDef().type());
-
-        int sequence = graph.nextSequence();
-        var taskRun = step.isRoot()
-                ? TaskRun.create(execution.id(), step.taskDef().id(), step.taskDef().type(),
-                                 sequence, Map.of())
-                : TaskRun.createChild(execution.id(), step.taskDef().id(), step.taskDef().type(),
-                                      step.parentTaskRunId(), step.iteration(), sequence, Map.of());
-        taskRun = taskRunRepository.save(taskRun.started());
-
-        return switch (plugin.kind()) {
-            case RUNNABLE -> runRunnable(step, graph, execution, taskRun, cancellation);
-            case FLOWABLE -> runFlowable(step, graph, execution, taskRun, cancellation);
+    /**
+     * Runs one started Task run to its end on the calling thread. The Task run's own final
+     * state is left to the planner, but this still saves the rows the planner does not write
+     * yet: each failed Attempt and the next Attempt of a retried Task, and the Child task
+     * runs of a Flowable task, which run inside their parent's Task run. Child task runs and
+     * Attempts are numbered from {@code sequence}.
+     */
+    public Completion execute(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
+        return switch (registry.require(started.task().type()).kind()) {
+            case RUNNABLE -> runRunnable(started, sequence, cancellation);
+            case FLOWABLE -> new Completion(started,
+                    runFlowable(started.task(), started.context(), sequence, cancellation));
         };
     }
 
-    private StepResult runRunnable(ScheduledStep step,
-                                   ExecutionGraph graph,
-                                   Execution execution,
-                                   TaskRun firstAttempt,
+    private Completion runRunnable(StartedTaskRun firstAttempt,
+                                   TaskRunSequence sequence,
                                    CancellationToken cancellation) {
-        var policy = step.taskDef().retryPolicy();
+        var task = firstAttempt.task();
+        var policy = task.retryPolicy();
         int maxAttempts = policy != null ? policy.maxAttempts() : 1;
-        var taskRun = firstAttempt;
+        var started = firstAttempt;
 
         while (true) {
-            int attempt = taskRun.attempt();
-            var ctx = graph.buildContext(execution, taskRun.id(), step.contextOverrides());
-            var outcome = taskExecutor.execute(step.taskDef(), ctx, cancellation);
+            int attempt = started.taskRun().attempt();
+            TaskExecutionOutcome result;
+            try {
+                result = taskExecutor.execute(task, started.context(), cancellation);
+            } catch (Throwable t) {
+                // Caught here rather than by the runner, which only knows the first Attempt.
+                return new Completion(started, new Outcome.Crashed(t));
+            }
+            var outcome = toOutcome(result);
 
-            if (outcome instanceof TaskExecutionOutcome.Success success) {
-                taskRunRepository.save(
-                        taskRun.withInputs(success.resolvedInputs()).succeeded(success.outputs()));
+            if (result instanceof TaskExecutionOutcome.Success) {
                 if (attempt > 1) {
-                    log.info("Task {} succeeded on attempt {}/{}",
-                            step.taskDef().id().value(), attempt, maxAttempts);
+                    log.info("Task {} succeeded on attempt {}/{}", task.id().value(), attempt, maxAttempts);
                 } else {
-                    log.info("Task {} succeeded", step.taskDef().id().value());
+                    log.info("Task {} succeeded", task.id().value());
                 }
-                return new StepResult.Continue(success.outputs());
+                return new Completion(started, outcome);
             }
 
-            var failure = (TaskExecutionOutcome.Failure) outcome;
-            
-            taskRunRepository.save(
-                    taskRun.withInputs(failure.resolvedInputs())
-                            .failed(failure.errorCode(), failure.errorMessage()));
+            var failure = (TaskExecutionOutcome.Failure) result;
             log.warn("Task {} attempt {}/{} failed [{}]: {}",
-                    step.taskDef().id().value(), attempt, maxAttempts,
+                    task.id().value(), attempt, maxAttempts,
                     failure.errorCode(), failure.errorMessage());
 
             boolean canRetry = failure.retryable()
                     && policy != null
                     && attempt < maxAttempts;
             if (!canRetry) {
-                return new StepResult.Fail(failure.errorCode(), failure.errorMessage());
+                return new Completion(started, outcome);
             }
 
+            taskRunRepository.save(outcome.endedOn(started.taskRun()));
             var delay = policy.computeDelay(attempt);
             log.info("Task {} will retry in {} (next attempt {}/{})",
-                    step.taskDef().id().value(), delay, attempt + 1, maxAttempts);
+                    task.id().value(), delay, attempt + 1, maxAttempts);
             if (!sleepCancellable(delay, cancellation)) {
-                log.info("Task {} cancelled during retry delay", step.taskDef().id().value());
-                return new StepResult.Cancel();
+                log.info("Task {} cancelled during retry delay", task.id().value());
+                return new Completion(started, outcome);
             }
 
-            int nextSequence = graph.nextSequence();
-            
-            var nextRun = step.isRoot()
-                    ? TaskRun.createAttempt(execution.id(), step.taskDef().id(),
-                                            step.taskDef().type(), nextSequence,
-                                            attempt + 1, Map.of())
-                    : TaskRun.createChild(execution.id(), step.taskDef().id(),
-                                          step.taskDef().type(),
-                                          step.parentTaskRunId(), step.iteration(),
-                                          nextSequence, Map.of());
-            taskRun = taskRunRepository.save(nextRun.started());
+            var nextAttempt = TaskRun.createAttempt(started.taskRun().executionId(), task.id(),
+                    task.type(), sequence.next(), attempt + 1, Map.of());
+            started = started.nextAttempt(taskRunRepository.save(nextAttempt.started()));
         }
     }
 
-    private StepResult runFlowable(ScheduledStep step,
-                                   ExecutionGraph graph,
-                                   Execution execution,
-                                   TaskRun taskRun,
-                                   CancellationToken cancellation) {
-        var result = flowableExecutor.execute(step, graph, execution, taskRun.id());
-
-        if (result instanceof StepResult.Spawn spawn
-                && spawn.concurrency() != null && spawn.concurrency() > 1
-                && !spawn.children().isEmpty()) {
-            return runChildrenInParallel(spawn, taskRun, graph, execution, cancellation);
-        }
-
-        switch (result) {
-            case StepResult.Continue c ->
-                    taskRunRepository.save(taskRun.succeeded(c.outputs() == null ? Map.of() : c.outputs()));
-            case StepResult.Spawn s ->
-                    
-                    taskRunRepository.save(taskRun.succeeded(Map.of("spawned", s.children().size())));
-            case StepResult.Wait ignored ->
-                    
-                    taskRunRepository.save(taskRun.waiting());
-            case StepResult.Fail f ->
-                    taskRunRepository.save(taskRun.failed(f.code(), f.message()));
-            case StepResult.Cancel ignored ->
-                    taskRunRepository.save(taskRun.failed("CANCELLED", "Execution killed"));
-        }
-        return result;
+    private Outcome runFlowable(TaskDefinition task,
+                                ExecutionContext context,
+                                TaskRunSequence sequence,
+                                CancellationToken cancellation) {
+        return switch (flowableExecutor.execute(task, context)) {
+            case StepResult.Continue c -> new Outcome.Succeeded(c.outputs(), Map.of());
+            case StepResult.Wait w -> new Outcome.WaitUntil(w.until());
+            case StepResult.Fail f -> new Outcome.Failed(f.code(), f.message(), Map.of());
+            case StepResult.Spawn spawn -> spawn.concurrency() != null && spawn.concurrency() > 1
+                    && !spawn.children().isEmpty()
+                    ? runChildrenInParallel(spawn, context, sequence, cancellation)
+                    : runChildrenInOrder(spawn, context, sequence, cancellation);
+        };
     }
 
-    private StepResult runChildrenInParallel(StepResult.Spawn spawn,
-                                             TaskRun parentRun,
-                                             ExecutionGraph graph,
-                                             Execution execution,
-                                             CancellationToken cancellation) {
+    private Outcome runChildrenInOrder(StepResult.Spawn spawn,
+                                       ExecutionContext parentContext,
+                                       TaskRunSequence sequence,
+                                       CancellationToken cancellation) {
+        for (var child : spawn.children()) {
+            if (cancellation.isCancelled()) {
+                return new Outcome.Failed("CANCELLED", "Execution killed", Map.of());
+            }
+            var outcome = runChild(child, parentContext, sequence, cancellation);
+            switch (outcome) {
+                case Outcome.Succeeded _ -> { }
+                case Outcome.Failed failed -> {
+                    return new Outcome.Failed(failed.code(),
+                            "Child " + child.taskDef().id().value() + " failed: " + failed.message(),
+                            Map.of());
+                }
+                case Outcome.WaitUntil _, Outcome.Crashed _ -> {
+                    return outcome;
+                }
+            }
+        }
+        return new Outcome.Succeeded(Map.of("spawned", spawn.children().size()), Map.of());
+    }
+
+    private Outcome runChildrenInParallel(StepResult.Spawn spawn,
+                                          ExecutionContext parentContext,
+                                          TaskRunSequence sequence,
+                                          CancellationToken cancellation) {
         int concurrency = spawn.concurrency();
         var semaphore = new Semaphore(concurrency);
         var aggregated = new LinkedHashMap<String, Object>();
         String failureCode = null;
         String failureMessage = null;
 
-        record ChildFork(ScheduledStep step,
-                         StructuredTaskScope.Subtask<StepResult> subtask) {}
+        record ChildFork(ScheduledStep step, StructuredTaskScope.Subtask<Outcome> subtask) {}
 
         try (var scope = StructuredTaskScope.open(
-                Joiner.<StepResult>awaitAll(),
-                cfg -> cfg.withName("flowable-children-" + parentRun.taskId().value())
+                Joiner.<Outcome>awaitAll(),
+                cfg -> cfg.withName("flowable-children-" + parentContext.taskRunId())
                           .withThreadFactory(Thread.ofVirtual().factory()))) {
 
-            var forks = new java.util.ArrayList<ChildFork>(spawn.children().size());
+            var forks = new ArrayList<ChildFork>(spawn.children().size());
             for (var child : spawn.children()) {
-                StructuredTaskScope.Subtask<StepResult> subtask = scope.fork(() -> {
+                StructuredTaskScope.Subtask<Outcome> subtask = scope.fork(() -> {
                     semaphore.acquire();
                     try {
-                        return execute(child, graph, execution, cancellation);
+                        return runChild(child, parentContext, sequence, cancellation);
                     } finally {
                         semaphore.release();
                     }
@@ -188,69 +181,80 @@ public class StepExecutor {
                 scope.join();
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
-                taskRunRepository.save(parentRun.failed(
-                        "INTERRUPTED",
-                        "Interrupted while awaiting parallel children"));
-                return new StepResult.Cancel();
+                return new Outcome.Failed("INTERRUPTED",
+                        "Interrupted while awaiting parallel children", Map.of());
             }
 
             for (var fork : forks) {
                 var childId = fork.step().taskDef().id().value();
-                switch (fork.subtask().state()) {
-                    case SUCCESS -> {
-                        switch (fork.subtask().get()) {
-                            case StepResult.Continue cont ->
-                                    aggregated.put(childId, cont.outputs() == null ? Map.of() : cont.outputs());
-                            case StepResult.Fail fail -> {
-                                if (!fork.step().taskDef().allowFailure() && failureCode == null) {
-                                    failureCode = fail.code();
-                                    failureMessage = "Child " + childId + " failed: " + fail.message();
-                                }
-                            }
-                            case StepResult.Spawn ignored ->
-                                    
-                                    aggregated.put(childId, Map.of());
-                            case StepResult.Wait ignored -> {
-                                if (failureCode == null) {
-                                    failureCode = "WAIT_IN_PARALLEL_CHILD";
-                                    failureMessage = "Child " + childId
-                                            + " requested Wait inside a parallel parent (unsupported)";
-                                }
-                            }
-                            case StepResult.Cancel ignored -> {
-                                if (failureCode == null) {
-                                    failureCode = "CANCELLED";
-                                    failureMessage = "Child " + childId + " was cancelled";
-                                }
-                            }
+                var outcome = switch (fork.subtask().state()) {
+                    case SUCCESS -> fork.subtask().get();
+                    case FAILED -> new Outcome.Crashed(fork.subtask().exception());
+                    case UNAVAILABLE -> null;
+                };
+                switch (outcome) {
+                    case null -> { }
+                    case Outcome.Succeeded succeeded -> aggregated.put(childId, succeeded.outputs());
+                    case Outcome.Failed failed -> {
+                        if (failureCode == null) {
+                            failureCode = failed.code();
+                            failureMessage = "Child " + childId + " failed: " + failed.message();
                         }
                     }
-                    case FAILED -> {
-                        if (!fork.step().taskDef().allowFailure() && failureCode == null) {
-                            var ex = fork.subtask().exception();
+                    case Outcome.WaitUntil _ -> {
+                        if (failureCode == null) {
+                            failureCode = "WAIT_IN_PARALLEL_CHILD";
+                            failureMessage = "Child " + childId
+                                    + " requested Wait inside a parallel parent (unsupported)";
+                        }
+                    }
+                    case Outcome.Crashed crashed -> {
+                        if (failureCode == null) {
+                            var ex = crashed.cause();
                             failureCode = "CHILD_THREW";
                             failureMessage = "Child " + childId + " threw: "
                                     + ex.getClass().getSimpleName() + ": " + ex.getMessage();
                         }
-                    }
-                    case UNAVAILABLE -> {
-                        
                     }
                 }
             }
         }
 
         if (failureCode != null) {
-            log.warn("Flowable {} parallel children failed: {}",
-                    parentRun.taskId().value(), failureMessage);
-            taskRunRepository.save(parentRun.failed(failureCode, failureMessage));
-            return new StepResult.Fail(failureCode, failureMessage);
+            log.warn("Flowable {} parallel children failed: {}", parentContext.taskRunId(), failureMessage);
+            return new Outcome.Failed(failureCode, failureMessage, Map.of());
         }
-
         log.info("Flowable {} parallel children completed ({} children, concurrency={})",
-                parentRun.taskId().value(), spawn.children().size(), concurrency);
-        taskRunRepository.save(parentRun.succeeded(aggregated));
-        return new StepResult.Continue(aggregated);
+                parentContext.taskRunId(), spawn.children().size(), concurrency);
+        return new Outcome.Succeeded(aggregated, Map.of());
+    }
+
+    private Outcome runChild(ScheduledStep child,
+                             ExecutionContext parentContext,
+                             TaskRunSequence sequence,
+                             CancellationToken cancellation) {
+        var task = child.taskDef();
+        var kind = registry.require(task.type()).kind();
+        var taskRun = taskRunRepository.save(TaskRun.createChild(
+                parentContext.executionId(), task.id(), task.type(),
+                child.parentTaskRunId(), child.iteration(), sequence.next(), Map.of()).started());
+        var context = parentContext.forTaskRun(taskRun.id(), child.contextOverrides());
+
+        var outcome = switch (kind) {
+            case RUNNABLE -> toOutcome(taskExecutor.execute(task, context, cancellation));
+            case FLOWABLE -> runFlowable(task, context, sequence, cancellation);
+        };
+
+        taskRunRepository.save(outcome.endedOn(taskRun));
+        return outcome;
+    }
+
+    private static Outcome toOutcome(TaskExecutionOutcome result) {
+        return switch (result) {
+            case TaskExecutionOutcome.Success s -> new Outcome.Succeeded(s.outputs(), s.resolvedInputs());
+            case TaskExecutionOutcome.Failure f ->
+                    new Outcome.Failed(f.errorCode(), f.errorMessage(), f.resolvedInputs());
+        };
     }
 
     private boolean sleepCancellable(Duration delay, CancellationToken cancellation) {

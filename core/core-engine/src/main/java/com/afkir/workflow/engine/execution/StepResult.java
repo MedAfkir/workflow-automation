@@ -20,7 +20,4 @@ public sealed interface StepResult {
 
     record Fail(String code, String message) implements StepResult {
     }
-
-    record Cancel() implements StepResult {
-    }
 }
