@@ -137,7 +137,7 @@ public class WorkflowRunner {
         }
     }
 
-    private Completion work(Started started, TaskRunSequence sequence, CancellationToken cancellation) {
+    private Completion work(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
         try {
             return stepExecutor.execute(started, sequence, cancellation);
         } catch (Throwable t) {

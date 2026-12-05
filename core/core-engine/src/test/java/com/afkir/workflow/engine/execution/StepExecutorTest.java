@@ -167,7 +167,7 @@ class StepExecutorTest {
                 "MANUAL", null, Map.of());
         var taskRun = repo.save(TaskRun.create(execution.id(), task.id(), task.type(), 1, Map.of())
                 .started());
-        var started = new Started(taskRun, task, contextFor(execution, taskRun.id()));
+        var started = new StartedTaskRun(taskRun, task, contextFor(execution, taskRun.id()));
         return stepExecutor.execute(started, TaskRunSequence.after(List.of(taskRun)), cancellation)
                 .outcome();
     }

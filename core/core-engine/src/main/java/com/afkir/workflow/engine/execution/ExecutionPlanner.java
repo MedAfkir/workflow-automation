@@ -23,7 +23,7 @@ import java.util.Optional;
  *
  * <p>Not thread-safe: one instance serves one call to the runner and is confined to the
  * runner thread. Call {@link #open} once before anything else. Workers only ever see the
- * immutable {@link Started} snapshots it hands out.
+ * immutable {@link StartedTaskRun} snapshots it hands out.
  */
 public final class ExecutionPlanner {
 
@@ -97,12 +97,12 @@ public final class ExecutionPlanner {
      * Saves a RUNNING Task run for a step {@link #ready()} returned and hands back its
      * snapshot, whose context holds the outputs of every Task finished so far.
      */
-    public Started start(ScheduledStep step) {
+    public StartedTaskRun start(ScheduledStep step) {
         var task = step.taskDef();
         var taskRun = taskRuns.save(TaskRun.create(execution.id(), task.id(), task.type(),
                 sequence.next(), Map.of()).started());
         states.put(task.id(), State.RUNNING);
-        return new Started(taskRun, task, contextFor(taskRun, step));
+        return new StartedTaskRun(taskRun, task, contextFor(taskRun, step));
     }
 
     /**
@@ -110,7 +110,7 @@ public final class ExecutionPlanner {
      * its consequences: a failure of a Task that does not allow failure trips FAIL_FAST
      * under that error handling, and a Wait suspends the Execution once nothing is in flight.
      */
-    public void record(Started started, Outcome outcome) {
+    public void record(StartedTaskRun started, Outcome outcome) {
         var task = started.task();
         var ended = taskRuns.save(outcome.endedOn(started.taskRun()));
         switch (outcome) {

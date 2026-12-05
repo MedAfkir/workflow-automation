@@ -1,8 +1,8 @@
 package com.afkir.workflow.engine.execution;
 
 /**
- * What a worker hands back to the runner for one {@link Started} Task run: how it ended,
- * and the Started of its last Attempt, which is the row the Outcome is recorded on.
+ * What a worker hands back to the runner for one {@link StartedTaskRun}: how it ended,
+ * and the StartedTaskRun of its last Attempt, which is the row the Outcome is recorded on.
  */
-public record Completion(Started started, Outcome outcome) {
+public record Completion(StartedTaskRun started, Outcome outcome) {
 }

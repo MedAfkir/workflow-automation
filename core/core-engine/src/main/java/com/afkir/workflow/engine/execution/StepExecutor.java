@@ -45,7 +45,7 @@ public class StepExecutor {
      * runs of a Flowable task, which run inside their parent's Task run. Child task runs and
      * Attempts are numbered from {@code sequence}.
      */
-    public Completion execute(Started started, TaskRunSequence sequence, CancellationToken cancellation) {
+    public Completion execute(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
         return switch (registry.require(started.task().type()).kind()) {
             case RUNNABLE -> runRunnable(started, sequence, cancellation);
             case FLOWABLE -> new Completion(started,
@@ -53,7 +53,7 @@ public class StepExecutor {
         };
     }
 
-    private Completion runRunnable(Started firstAttempt,
+    private Completion runRunnable(StartedTaskRun firstAttempt,
                                    TaskRunSequence sequence,
                                    CancellationToken cancellation) {
         var task = firstAttempt.task();

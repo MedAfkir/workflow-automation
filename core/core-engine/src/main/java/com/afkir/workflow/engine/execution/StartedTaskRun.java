@@ -9,13 +9,13 @@ import com.afkir.workflow.domain.task.TaskDefinition;
  * when it started. It is the only thing a worker receives from the planner, so it may cross
  * threads freely.
  */
-public record Started(TaskRun taskRun, TaskDefinition task, ExecutionContext context) {
+public record StartedTaskRun(TaskRun taskRun, TaskDefinition task, ExecutionContext context) {
 
     /**
      * The same Task, continued on the RUNNING row of its next Attempt. A worker that retries
-     * hands back the Started of its last Attempt, so the planner records the Outcome on it.
+     * hands back the StartedTaskRun of its last Attempt, so the planner records the Outcome on it.
      */
-    public Started nextAttempt(TaskRun attempt) {
-        return new Started(attempt, task, context.forTaskRun(attempt.id()));
+    public StartedTaskRun nextAttempt(TaskRun attempt) {
+        return new StartedTaskRun(attempt, task, context.forTaskRun(attempt.id()));
     }
 }

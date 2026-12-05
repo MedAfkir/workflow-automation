@@ -6,7 +6,7 @@ import java.time.Instant;
 import java.util.Map;
 
 /**
- * What one {@link Started} Task run ended with, as a worker hands it back to the
+ * What one {@link StartedTaskRun} ended with, as a worker hands it back to the
  * {@link ExecutionPlanner}. Every Task run the planner starts ends with exactly one Outcome,
  * including a worker that threw ({@link Crashed}).
  */
