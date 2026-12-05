@@ -1,0 +1,53 @@
+# Workflow platform
+
+An orchestration engine: a **Workflow** is a graph of **Tasks**, and each run of it is an **Execution**.
+
+## Language
+
+### Definitions
+
+**Workflow**:
+A named definition of **Tasks** and the dependencies between them.
+_Avoid_: pipeline, flow
+
+**Task**:
+One step of a **Workflow**, carried out by a plugin. A Task starts once every Task it depends on has finished.
+_Avoid_: step, job, node
+
+**Flowable task**:
+A **Task** that steers the run instead of doing work itself: it starts **Child task runs** (ForEach, If, Switch) or holds back its dependents (Wait).
+_Avoid_: control task, container
+
+### Running
+
+**Execution**:
+One run of a **Workflow**.
+_Avoid_: run, instance, job
+
+**Task run**:
+One **Attempt** at a **Task** within an **Execution**.
+_Avoid_: step run, task instance
+
+**Attempt**:
+The position of a **Task run** among the tries of the same **Task**; a retry is a new **Task run** with the next Attempt.
+_Avoid_: try, retry number
+
+**Child task run**:
+A **Task run** started by a **Flowable task**'s **Task run**, which keeps running until all its children have finished.
+_Avoid_: subtask, nested task
+
+**Iteration**:
+One pass of a ForEach over a single value. Its **Child task runs** run in declared order, independently of other Iterations.
+_Avoid_: loop item, round
+
+**Waiting**:
+The state of a **Task run** paused until a wake time. Only the **Tasks** that depend on it are held back; everything else keeps running.
+_Avoid_: sleeping, paused
+
+**Suspended execution**:
+An **Execution** with nothing left to run until a **Waiting** **Task run** wakes. No worker is busy with it in the meantime.
+_Avoid_: paused execution, parked
+
+**Execution planner**:
+Keeps the record of every **Task run** of one **Execution** and works out from it what runs next, when a failed **Task run** is retried, and how the Execution ends.
+_Avoid_: execution journal, execution graph, execution state
