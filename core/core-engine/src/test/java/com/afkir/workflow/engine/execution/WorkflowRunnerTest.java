@@ -1,0 +1,316 @@
+package com.afkir.workflow.engine.execution;
+
+import com.afkir.workflow.domain.execution.Execution;
+import com.afkir.workflow.domain.execution.ExecutionId;
+import com.afkir.workflow.domain.execution.ExecutionRepository;
+import com.afkir.workflow.domain.execution.ExecutionState;
+import com.afkir.workflow.domain.execution.TaskRun;
+import com.afkir.workflow.domain.execution.TaskRunState;
+import com.afkir.workflow.domain.namespace.NamespaceKey;
+import com.afkir.workflow.domain.task.ErrorHandling;
+import com.afkir.workflow.domain.task.TaskDefinition;
+import com.afkir.workflow.domain.workflow.Workflow;
+import com.afkir.workflow.domain.workflow.WorkflowId;
+import com.afkir.workflow.domain.workflow.WorkflowListItem;
+import com.afkir.workflow.domain.workflow.WorkflowRepository;
+import com.afkir.workflow.domain.workflow.WorkflowRevision;
+import com.afkir.workflow.engine.dispatch.ExecutionLeaseRepository;
+import com.afkir.workflow.engine.dispatch.LeaseContext;
+import com.afkir.workflow.engine.execution.TestPlugins.CrashesOnRetryPlugin;
+import com.afkir.workflow.engine.execution.TestPlugins.FailingPlugin;
+import com.afkir.workflow.engine.execution.TestPlugins.FlakyPlugin;
+import com.afkir.workflow.engine.execution.TestPlugins.SlowSucceedPlugin;
+import com.afkir.workflow.engine.execution.TestPlugins.ThrowingPlugin;
+import com.afkir.workflow.engine.plugin.PluginRegistry;
+import com.afkir.workflow.engine.runtime.RunContextImpl;
+import com.afkir.workflow.plugin.builtin.task.ForEach;
+import com.afkir.workflow.plugin.builtin.task.Log;
+import com.afkir.workflow.plugin.builtin.task.Wait;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.IntStream;
+
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.dependingOn;
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.execution;
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.retrying;
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.revision;
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.task;
+import static java.util.function.Predicate.not;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+
+class WorkflowRunnerTest {
+
+    private static final LeaseContext LEASE = new LeaseContext("test-worker", Duration.ofMinutes(5));
+    private static final String SLOW = "test.SlowSucceedPlugin";
+    private static final String FAILING = "test.FailingPlugin";
+    private static final String FOR_EACH = "io.workflowplatform.builtin.ForEach";
+
+    private final InMemoryTaskRunRepository taskRuns = new InMemoryTaskRunRepository();
+    private final InMemoryExecutionRepository executions = new InMemoryExecutionRepository();
+    private final InMemoryWorkflowRepository workflows = new InMemoryWorkflowRepository();
+    private final SlowSucceedPlugin slow = new SlowSucceedPlugin();
+    private WorkflowRunner runner;
+
+    @BeforeEach
+    void setUp() {
+        var mapper = JsonMapper.builder().build();
+        var renderer = new IdentityRenderer();
+        var registry = new PluginRegistry(
+                List.of(new Log(), slow, new FailingPlugin(), new ThrowingPlugin(), new FlakyPlugin(1),
+                        new CrashesOnRetryPlugin()),
+                List.of(new ForEach(), new Wait()));
+        var taskExecutor = new TaskExecutor(registry, mapper, renderer,
+                ns -> RunContextImpl.noopSecrets(), event -> { });
+        var flowableExecutor = new FlowableExecutor(registry, mapper, renderer,
+                ns -> RunContextImpl.noopSecrets(), event -> { });
+        var stepExecutor = new StepExecutor(taskExecutor, flowableExecutor, registry, taskRuns);
+        runner = new WorkflowRunner(workflows, executions, taskRuns, new GrantedLeases(), stepExecutor);
+    }
+
+    @Test
+    void shouldStartATaskAsSoonAsItsDependencyFinishedWhileAnUnrelatedTaskStillRuns() {
+        var execution = run(revision(
+                dependingOn(sleeping("unrelated", 1_500)),
+                dependingOn(sleeping("quick", 50)),
+                sleeping("after_quick", 50)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(taskRuns.onlyRun("after_quick").startedAt())
+                .isBefore(taskRuns.onlyRun("unrelated").endedAt());
+    }
+
+    @Test
+    void shouldNeverRunMoreTaskRunsAtOnceThanConcurrencyMax() {
+        var tasks = IntStream.range(0, 6)
+                .mapToObj(i -> dependingOn(sleeping("task_" + i, 200)))
+                .toArray(TaskDefinition[]::new);
+
+        var execution = run(revision(ErrorHandling.FAIL_FAST, 2, tasks));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(slow.totalRuns()).isEqualTo(6);
+        assertThat(slow.peakActive()).isEqualTo(2);
+    }
+
+    @Test
+    void shouldFailTheTaskRunOfAPluginThatThrowsAndStillReachAVerdict() {
+        var revision = revision(
+                dependingOn(task("crashing", "test.ThrowingPlugin", Map.of())),
+                dependingOn(sleeping("other", 50)));
+
+        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        var crashed = taskRuns.onlyRun("crashing");
+        assertThat(crashed.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(crashed.errorCode()).isEqualTo("UNEXPECTED_ERROR");
+        assertThat(crashed.errorMessage()).isEqualTo("PluginBug: kaput");
+        assertThat(taskRuns.onlyRun("other").state()).isEqualTo(TaskRunState.SUCCESS);
+    }
+
+    @Test
+    void shouldSuspendTheExecutionUntilTheWakeTimeOfAWait() {
+        var before = Instant.now();
+
+        var execution = run(revision(
+                task("wait", "io.workflowplatform.builtin.Wait", Map.of("duration", "PT1H")),
+                sleeping("after_wait", 10)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.CREATED);
+        assertThat(execution.waitUntil())
+                .isBetween(before.plus(Duration.ofHours(1)), Instant.now().plus(Duration.ofHours(1)));
+        assertThat(taskRuns.onlyRun("wait").state()).isEqualTo(TaskRunState.WAITING);
+        assertThat(taskRuns.byTaskId("after_wait")).isEmpty();
+    }
+
+    @Test
+    void shouldRetryAFailedTaskAsANewTaskRunWithTheNextAttempt() {
+        var execution = run(revision(retrying(task("flaky", "test.FlakyPlugin", Map.of()), 2)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(taskRuns.byTaskId("flaky"))
+                .extracting(TaskRun::attempt, TaskRun::state)
+                .containsExactly(tuple(1, TaskRunState.FAILED), tuple(2, TaskRunState.SUCCESS));
+    }
+
+    @Test
+    void shouldFailTheAttemptThatCrashedWhenARetryThrows() {
+        var execution = run(revision(retrying(task("crashy", "test.CrashesOnRetryPlugin", Map.of()), 2)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(taskRuns.byTaskId("crashy"))
+                .extracting(TaskRun::attempt, TaskRun::state, TaskRun::errorCode)
+                .containsExactly(
+                        tuple(1, TaskRunState.FAILED, "FLAKY"),
+                        tuple(2, TaskRunState.FAILED, "UNEXPECTED_ERROR"));
+    }
+
+    @Test
+    void shouldSaveTheOutputsOfAParallelForEachOnItsTaskRun() {
+        var loop = task("loop", FOR_EACH, Map.of(
+                "values", List.of("a", "b"),
+                "concurrency", 2,
+                "tasks", List.of(Map.of("id", "item", "type", SLOW, "config", Map.of("durationMs", 10)))));
+
+        var execution = run(revision(loop));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        var loopRun = taskRuns.onlyRun("loop");
+        assertThat(loopRun.state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(loopRun.outputs()).containsOnlyKeys("item_0", "item_1");
+    }
+
+    @Test
+    void shouldRunTheChildrenOfAForEachBeforeItsDependents() {
+        var execution = run(revision(
+                forEach("loop", List.of("a", "b"), Map.of(
+                        "id", "item", "type", SLOW, "config", Map.of("durationMs", 50))),
+                sleeping("after_loop", 10)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        var children = childRuns();
+        assertThat(children).extracting(TaskRun::state)
+                .containsExactly(TaskRunState.SUCCESS, TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("loop").outputs()).isEqualTo(Map.of("spawned", 2));
+        var lastChildEnd = children.stream().map(TaskRun::endedAt).max(Comparator.naturalOrder()).orElseThrow();
+        assertThat(taskRuns.onlyRun("after_loop").startedAt()).isAfterOrEqualTo(lastChildEnd);
+    }
+
+    @Test
+    void shouldFailAForEachWhoseChildFailedAndRunNoLaterChild() {
+        var execution = run(revision(
+                forEach("loop", List.of("ok", "boom", "never"), Map.of(
+                        "id", "item", "type", FAILING,
+                        "config", Map.of("failOn", "boom", "value", "{{ value }}"))),
+                sleeping("after_loop", 10)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(childRuns()).extracting(TaskRun::state)
+                .containsExactly(TaskRunState.SUCCESS, TaskRunState.FAILED);
+        assertThat(taskRuns.byTaskId("after_loop")).isEmpty();
+    }
+
+    private Execution run(WorkflowRevision revision) {
+        workflows.revisions.put(revision.id(), revision);
+        var execution = executions.save(execution(revision));
+        return runner.run(execution.id(), LEASE);
+    }
+
+    private List<TaskRun> childRuns() {
+        return taskRuns.all().stream()
+                .filter(not(TaskRun::isRoot))
+                .sorted(Comparator.comparingInt(TaskRun::sequence))
+                .toList();
+    }
+
+    private static TaskDefinition sleeping(String id, int durationMs) {
+        return task(id, SLOW, Map.of("durationMs", durationMs));
+    }
+
+    private static TaskDefinition forEach(String id, List<?> values, Map<String, Object> child) {
+        return task(id, FOR_EACH, Map.of("values", values, "tasks", List.of(child)));
+    }
+
+    private static final class InMemoryExecutionRepository implements ExecutionRepository {
+        private final Map<ExecutionId, Execution> store = new ConcurrentHashMap<>();
+
+        @Override
+        public Execution save(Execution execution) {
+            store.put(execution.id(), execution);
+            return execution;
+        }
+
+        @Override
+        public Optional<Execution> findById(ExecutionId id) {
+            return Optional.ofNullable(store.get(id));
+        }
+
+        @Override
+        public List<Execution> findByWorkflowId(WorkflowId workflowId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<Execution> findRecent(int limit, ExecutionState stateFilter) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private static final class InMemoryWorkflowRepository implements WorkflowRepository {
+        private final Map<UUID, WorkflowRevision> revisions = new ConcurrentHashMap<>();
+
+        @Override
+        public Optional<WorkflowRevision> findRevisionById(UUID revisionId) {
+            return Optional.ofNullable(revisions.get(revisionId));
+        }
+
+        @Override
+        public Workflow save(Workflow workflow) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public WorkflowRevision saveRevision(WorkflowRevision revision) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Optional<Workflow> findById(WorkflowId id) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Optional<Workflow> findByNamespaceKey(NamespaceKey namespaceKey) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<WorkflowListItem> findAllSummaries() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<WorkflowRevision> findRevisions(WorkflowId workflowId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int nextRevisionNumber(WorkflowId workflowId) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private static final class GrantedLeases implements ExecutionLeaseRepository {
+        @Override
+        public List<ExecutionId> leaseReady(String workerId, Duration leaseTtl, int limit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean renewLease(ExecutionId id, String workerId, Duration newTtl) {
+            return true;
+        }
+
+        @Override
+        public void releaseLease(ExecutionId id, String workerId) {
+        }
+
+        @Override
+        public int recoverOrphanedExecutions() {
+            throw new UnsupportedOperationException();
+        }
+    }
+}

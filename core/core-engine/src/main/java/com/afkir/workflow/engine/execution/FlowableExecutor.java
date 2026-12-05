@@ -12,7 +12,6 @@ import com.afkir.workflow.plugin.runtime.ExecutionInfo;
 import com.afkir.workflow.plugin.task.FlowableResult;
 import com.afkir.workflow.plugin.task.FlowableTask;
 import com.afkir.workflow.plugin.task.SubTaskDefinition;
-import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.task.TaskDefinition;
 import com.afkir.workflow.domain.task.TaskId;
 import tools.jackson.core.JacksonException;
@@ -58,21 +57,16 @@ public class FlowableExecutor {
         this.logSink = logSink;
     }
 
-    public StepResult execute(ScheduledStep step,
-                              ExecutionGraph graph,
-                              Execution execution,
-                              UUID flowableTaskRunId) {
-        var plugin = registry.require(step.taskDef().type());
+    public StepResult execute(TaskDefinition definition, ExecutionContext ec) {
+        var plugin = registry.require(definition.type());
         if (plugin.kind() != PluginRegistry.PluginKind.FLOWABLE) {
             throw new IllegalStateException(
-                    "Task " + step.taskDef().id() + " is not a FlowableTask: " + plugin.kind());
+                    "Task " + definition.id() + " is not a FlowableTask: " + plugin.kind());
         }
-
-        var ec = graph.buildContext(execution, flowableTaskRunId, step.contextOverrides());
 
         Map<String, Object> resolvedConfig;
         try {
-            resolvedConfig = renderControlFields(step.taskDef().config(), ec.templateContext());
+            resolvedConfig = renderControlFields(definition.config(), ec.templateContext());
         } catch (TemplateResolutionException e) {
             return new StepResult.Fail("TEMPLATE_RESOLUTION_FAILED", e.getMessage());
         }
@@ -87,11 +81,11 @@ public class FlowableExecutor {
 
         var info = new ExecutionInfo(
                 ec.executionId().value(),
-                flowableTaskRunId,
+                ec.taskRunId(),
                 ec.workflowNamespace(),
                 ec.workflowKey(),
                 ec.workflowRevision(),
-                step.taskDef().id().value(),
+                definition.id().value(),
                 1,
                 Instant.now()
         );
@@ -113,19 +107,19 @@ public class FlowableExecutor {
         FlowableResult result;
         try {
             log.debug("Evaluating flowable {} ({})",
-                    step.taskDef().id().value(), step.taskDef().type());
+                    definition.id().value(), definition.type());
             @SuppressWarnings({"unchecked", "rawtypes"})
             var task = (FlowableTask) plugin.instance();
             @SuppressWarnings("unchecked")
             FlowableResult r = task.evaluate(runCtx);
             result = r;
         } catch (Exception e) {
-            log.warn("Flowable {} threw: {}", step.taskDef().id(), e.getMessage(), e);
+            log.warn("Flowable {} threw: {}", definition.id(), e.getMessage(), e);
             return new StepResult.Fail("FLOWABLE_FAILED",
                     e.getClass().getSimpleName() + ": " + e.getMessage());
         }
 
-        return translate(result, step, flowableTaskRunId);
+        return translate(result, ec.taskRunId());
     }
 
     private Map<String, Object> renderControlFields(Map<String, Object> rawConfig,
@@ -144,9 +138,7 @@ public class FlowableExecutor {
         return result;
     }
 
-    private StepResult translate(FlowableResult result,
-                                 ScheduledStep parent,
-                                 UUID flowableTaskRunId) {
+    private StepResult translate(FlowableResult result, UUID flowableTaskRunId) {
         return switch (result) {
             case FlowableResult.SpawnTasks spawn -> spawnChildren(spawn, flowableTaskRunId);
             case FlowableResult.Complete complete -> new StepResult.Continue(toMap(complete.outputs()));

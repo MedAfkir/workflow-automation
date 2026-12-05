@@ -21,6 +21,15 @@ public record ExecutionContext(
         contextOverrides = contextOverrides == null ? Map.of() : Map.copyOf(contextOverrides);
     }
 
+    public ExecutionContext forTaskRun(UUID otherTaskRunId) {
+        return forTaskRun(otherTaskRunId, contextOverrides);
+    }
+
+    public ExecutionContext forTaskRun(UUID otherTaskRunId, Map<String, Object> otherOverrides) {
+        return new ExecutionContext(executionId, otherTaskRunId, workflowNamespace, workflowKey,
+                workflowRevision, previousOutputs, variables, workflowInputs, otherOverrides);
+    }
+
     public Map<String, Object> templateContext() {
         var ctx = new HashMap<String, Object>();
         ctx.put("inputs", workflowInputs);
