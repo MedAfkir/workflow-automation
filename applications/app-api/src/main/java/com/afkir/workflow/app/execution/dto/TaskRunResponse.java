@@ -27,5 +27,6 @@ public record TaskRunResponse(
         String errorMessage,
         String errorCode,
         Instant startedAt,
-        Instant endedAt) {
+        Instant endedAt,
+        List<AttemptResponse> attempts) {
 }

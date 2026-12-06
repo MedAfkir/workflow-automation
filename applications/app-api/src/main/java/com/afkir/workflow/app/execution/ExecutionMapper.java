@@ -1,9 +1,11 @@
 package com.afkir.workflow.app.execution;
 
+import com.afkir.workflow.app.execution.dto.AttemptResponse;
 import com.afkir.workflow.app.execution.dto.ExecutionDetailResponse;
 import com.afkir.workflow.app.execution.dto.ExecutionResponse;
 import com.afkir.workflow.app.execution.dto.ExecutionSummaryResponse;
 import com.afkir.workflow.app.execution.dto.TaskRunResponse;
+import com.afkir.workflow.domain.execution.Attempt;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.task.TaskDefinition;
@@ -98,7 +100,7 @@ public final class ExecutionMapper {
                 r.taskType(),
                 r.sequence(),
                 r.state().name(),
-                r.attempt(),
+                r.latestAttemptNumber(),
                 maxAttempts,
                 r.parentTaskRunId(),
                 r.iteration(),
@@ -109,7 +111,20 @@ public final class ExecutionMapper {
                 r.errorMessage(),
                 r.errorCode(),
                 r.startedAt(),
-                r.endedAt());
+                r.endedAt(),
+                r.attempts().stream().map(ExecutionMapper::toResponse).toList());
+    }
+
+    private static AttemptResponse toResponse(Attempt a) {
+        return new AttemptResponse(
+                a.number(),
+                a.state().name(),
+                a.inputs(),
+                a.outputs(),
+                a.errorMessage(),
+                a.errorCode(),
+                a.startedAt(),
+                a.endedAt());
     }
 
     public record TaskDefinitionLookup(

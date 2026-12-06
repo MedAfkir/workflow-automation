@@ -38,6 +38,7 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-testcontainers'
     testImplementation libs.testcontainers.postgres
     testImplementation libs.testcontainers.junit
+    testImplementation libs.flyway.core
     testImplementation libs.assertj.core
     testImplementation libs.archunit.junit5
     testImplementation libs.awaitility

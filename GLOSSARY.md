@@ -33,11 +33,11 @@ One run of a **Workflow**.
 _Avoid_: run, instance, job
 
 **Task run**:
-One **Attempt** at a **Task** within an **Execution**.
+One run of a **Task** within an **Execution**, carried out in one or more **Attempts** once it starts.
 _Avoid_: step run, task instance
 
 **Attempt**:
-The position of a **Task run** among the tries of the same **Task**; a retry is a new **Task run** with the next Attempt.
+One go at carrying out a **Task run**, numbered from 1. A retry is a new Attempt of the same **Task run**; each Attempt keeps its own inputs, outputs and error.
 _Avoid_: try, retry number
 
 **Child task run**:
@@ -57,5 +57,5 @@ An **Execution** with nothing left to run until a **Waiting** **Task run** wakes
 _Avoid_: paused execution, parked
 
 **Execution planner**:
-Keeps the record of every **Task run** of one **Execution** and works out from it what runs next, when a failed **Task run** is retried, and how the Execution ends.
+Keeps the record of every **Task run** of one **Execution** and works out from it what runs next, when a **Task run** whose **Attempt** failed is retried, and how the Execution ends.
 _Avoid_: execution journal, execution graph, execution state

@@ -3,9 +3,17 @@ package com.afkir.workflow.domain.execution;
 import com.afkir.workflow.domain.task.TaskId;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
+/**
+ * One run of a Task within an Execution. It holds its {@link Attempt}s in the order they
+ * started; a retry is a new Attempt of the same Task run. Its own state, inputs, outputs and
+ * error are those of the Task run as a whole, which its dependents read.
+ */
 public record TaskRun(
         UUID id,
         ExecutionId executionId,
@@ -15,14 +23,14 @@ public record TaskRun(
         Integer iteration,
         int sequence,
         TaskRunState state,
-        int attempt,
         Map<String, Object> inputs,
         Map<String, Object> outputs,
         String errorMessage,
         String errorCode,
         Instant startedAt,
         Instant endedAt,
-        Instant createdAt
+        Instant createdAt,
+        List<Attempt> attempts
 ) {
 
     public TaskRun {
@@ -30,30 +38,23 @@ public record TaskRun(
             throw new IllegalArgumentException("ids required");
         }
         if (state == null) state = TaskRunState.PENDING;
-        if (attempt < 1) throw new IllegalArgumentException("attempt >= 1");
         inputs = inputs == null ? Map.of() : Map.copyOf(inputs);
         outputs = outputs == null ? Map.of() : Map.copyOf(outputs);
+        attempts = attempts == null ? List.of() : List.copyOf(attempts);
     }
 
     public boolean isRoot() {
         return parentTaskRunId == null;
     }
 
-    public static TaskRun create(ExecutionId execId, TaskId taskId, String taskType,
-                                 int sequence, Map<String, Object> inputs) {
-        return createAttempt(execId, taskId, taskType, sequence, 1, inputs);
+    /** The number of its latest Attempt; 0 before its first Attempt starts. */
+    public int latestAttemptNumber() {
+        return attempts.isEmpty() ? 0 : attempts.getLast().number();
     }
 
-    public static TaskRun createAttempt(ExecutionId execId, TaskId taskId, String taskType,
-                                        int sequence, int attempt,
-                                        Map<String, Object> inputs) {
-        return new TaskRun(
-                UUID.randomUUID(), execId, taskId, taskType,
-                null, null,
-                sequence, TaskRunState.PENDING, attempt,
-                inputs, null, null, null,
-                null, null, Instant.now()
-        );
+    public static TaskRun create(ExecutionId execId, TaskId taskId, String taskType,
+                                 int sequence, Map<String, Object> inputs) {
+        return createChild(execId, taskId, taskType, null, null, sequence, inputs);
     }
 
     public static TaskRun createChild(ExecutionId execId, TaskId taskId, String taskType,
@@ -62,53 +63,85 @@ public record TaskRun(
         return new TaskRun(
                 UUID.randomUUID(), execId, taskId, taskType,
                 parentTaskRunId, iteration,
-                sequence, TaskRunState.PENDING, 1,
+                sequence, TaskRunState.PENDING,
                 inputs, null, null, null,
-                null, null, Instant.now()
+                null, null, Instant.now(), List.of()
         );
     }
 
     // A task_run is created before its config is templated, so the engine
-    // attaches the resolved inputs here, right before the terminal save.
-    // The terminal transitions below carry inputs forward unchanged.
+    // attaches the resolved inputs here, right before its Attempt ends.
+    // The transitions below carry inputs forward unchanged.
     public TaskRun withInputs(Map<String, Object> resolvedInputs) {
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
-                sequence, state, attempt,
+                sequence, state,
                 resolvedInputs, outputs, errorMessage, errorCode,
-                startedAt, endedAt, createdAt);
+                startedAt, endedAt, createdAt,
+                withRunningAttempt(attempt -> attempt.withInputs(resolvedInputs)));
     }
 
+    /**
+     * Starts its next Attempt. The Task run is RUNNING from its first Attempt on and keeps
+     * the start time of that first Attempt.
+     */
     public TaskRun started() {
+        var next = new ArrayList<>(attempts);
+        next.add(Attempt.running(latestAttemptNumber() + 1));
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
-                sequence, TaskRunState.RUNNING, attempt,
+                sequence, TaskRunState.RUNNING,
                 inputs, outputs, errorMessage, errorCode,
-                Instant.now(), endedAt, createdAt);
+                startedAt == null ? Instant.now() : startedAt, endedAt, createdAt,
+                next);
+    }
+
+    /**
+     * Ends its running Attempt as FAILED. The Task run stays RUNNING: another Attempt follows.
+     */
+    public TaskRun attemptFailed(String errorCode, String errorMessage) {
+        return new TaskRun(id, executionId, taskId, taskType,
+                parentTaskRunId, iteration,
+                sequence, state,
+                inputs, outputs, this.errorMessage, this.errorCode,
+                startedAt, endedAt, createdAt,
+                withRunningAttempt(attempt -> attempt.failed(errorCode, errorMessage)));
     }
 
     public TaskRun succeeded(Map<String, Object> outs) {
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
-                sequence, TaskRunState.SUCCESS, attempt,
+                sequence, TaskRunState.SUCCESS,
                 inputs, outs, null, null,
-                startedAt, Instant.now(), createdAt);
+                startedAt, Instant.now(), createdAt,
+                withRunningAttempt(attempt -> attempt.succeeded(outs)));
     }
 
     public TaskRun failed(String errorCode, String errorMessage) {
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
-                sequence, TaskRunState.FAILED, attempt,
+                sequence, TaskRunState.FAILED,
                 inputs, outputs, errorMessage, errorCode,
-                startedAt, Instant.now(), createdAt);
+                startedAt, Instant.now(), createdAt,
+                withRunningAttempt(attempt -> attempt.failed(errorCode, errorMessage)));
     }
 
+    /** The Task run waits until a wake time; its running Attempt ended with {@code outs}. */
     public TaskRun waiting(Map<String, Object> outs) {
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
-                sequence, TaskRunState.WAITING, attempt,
+                sequence, TaskRunState.WAITING,
                 inputs, outs, null, null,
-                startedAt, Instant.now(), createdAt);
+                startedAt, Instant.now(), createdAt,
+                withRunningAttempt(attempt -> attempt.succeeded(outs)));
     }
 
+    private List<Attempt> withRunningAttempt(UnaryOperator<Attempt> change) {
+        if (attempts.isEmpty() || attempts.getLast().state() != AttemptState.RUNNING) {
+            return attempts;
+        }
+        var changed = new ArrayList<>(attempts);
+        changed.set(changed.size() - 1, change.apply(attempts.getLast()));
+        return changed;
+    }
 }

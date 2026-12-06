@@ -40,34 +40,33 @@ public class StepExecutor {
 
     /**
      * Runs one started Task run to its end on the calling thread. The Task run's own final
-     * state is left to the planner, but this still saves the rows the planner does not write
+     * state is left to the planner, but this still saves what the planner does not write
      * yet: each failed Attempt and the next Attempt of a retried Task, and the Child task
-     * runs of a Flowable task, which run inside their parent's Task run. Child task runs and
-     * Attempts are numbered from {@code sequence}.
+     * runs of a Flowable task, which run inside their parent's Task run. Child task runs are
+     * numbered from {@code sequence}.
      */
     public Completion execute(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
         return switch (registry.require(started.task().type()).kind()) {
-            case RUNNABLE -> runRunnable(started, sequence, cancellation);
+            case RUNNABLE -> runRunnable(started, cancellation);
             case FLOWABLE -> new Completion(started,
                     runFlowable(started.task(), started.context(), sequence, cancellation));
         };
     }
 
-    private Completion runRunnable(StartedTaskRun firstAttempt,
-                                   TaskRunSequence sequence,
-                                   CancellationToken cancellation) {
-        var task = firstAttempt.task();
+    private Completion runRunnable(StartedTaskRun asStarted, CancellationToken cancellation) {
+        var task = asStarted.task();
         var policy = task.retryPolicy();
         int maxAttempts = policy != null ? policy.maxAttempts() : 1;
-        var started = firstAttempt;
+        var started = asStarted;
 
         while (true) {
-            int attempt = started.taskRun().attempt();
+            int attempt = started.taskRun().latestAttemptNumber();
             TaskExecutionOutcome result;
             try {
                 result = taskExecutor.execute(task, started.context(), cancellation);
             } catch (Throwable t) {
-                // Caught here rather than by the runner, which only knows the first Attempt.
+                // Caught here rather than by the runner, whose snapshot of the Task run
+                // predates the Attempts saved below.
                 return new Completion(started, new Outcome.Crashed(t));
             }
             var outcome = toOutcome(result);
@@ -93,7 +92,9 @@ public class StepExecutor {
                 return new Completion(started, outcome);
             }
 
-            taskRunRepository.save(outcome.endedOn(started.taskRun()));
+            started = started.withTaskRun(taskRunRepository.save(started.taskRun()
+                    .withInputs(failure.resolvedInputs())
+                    .attemptFailed(failure.errorCode(), failure.errorMessage())));
             var delay = policy.computeDelay(attempt);
             log.info("Task {} will retry in {} (next attempt {}/{})",
                     task.id().value(), delay, attempt + 1, maxAttempts);
@@ -102,9 +103,7 @@ public class StepExecutor {
                 return new Completion(started, outcome);
             }
 
-            var nextAttempt = TaskRun.createAttempt(started.taskRun().executionId(), task.id(),
-                    task.type(), sequence.next(), attempt + 1, Map.of());
-            started = started.nextAttempt(taskRunRepository.save(nextAttempt.started()));
+            started = started.withTaskRun(taskRunRepository.save(started.taskRun().started()));
         }
     }
 
