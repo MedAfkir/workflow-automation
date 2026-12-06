@@ -25,6 +25,7 @@ class ExecutionPlannerTest {
     private static final Instant NOON = Instant.parse("2026-12-05T12:00:00Z");
 
     private final InMemoryTaskRunRepository taskRuns = new InMemoryTaskRunRepository();
+    private Instant now = NOON;
 
     @Test
     void shouldStartATaskOnlyAfterTheTaskDeclaredBeforeItSucceeded() {
@@ -161,23 +162,106 @@ class ExecutionPlannerTest {
     }
 
     @Test
-    void shouldStartNothingNewAndSuspendUntilTheLatestWakeTimeOnceATaskWaits() {
+    void shouldHoldBackOnlyTheDependentsOfAWaitingTaskRun() {
         var planner = open(revision(
-                dependingOn(task("short_wait")),
-                dependingOn(task("long_wait")),
-                dependingOn(task("slow")),
-                task("after_slow")));
-        var shortWait = planner.start(stepFor(planner, "short_wait"));
-        var longWait = planner.start(stepFor(planner, "long_wait"));
-        var slow = planner.start(stepFor(planner, "slow"));
+                dependingOn(task("wait")),
+                task("after_wait"),
+                dependingOn(task("other")),
+                task("after_other")));
+        var wait = planner.start(stepFor(planner, "wait"));
+        var other = planner.start(stepFor(planner, "other"));
 
-        planner.record(shortWait, new Outcome.WaitUntil(NOON));
-        planner.record(longWait, new Outcome.WaitUntil(NOON.plusSeconds(60)));
-        planner.record(slow, succeeded(Map.of()));
+        planner.record(wait, new Outcome.WaitUntil(NOON.plusSeconds(60)));
+        planner.record(other, succeeded(Map.of()));
+        assertThat(taskIds(planner.ready())).containsExactly("after_other");
+        planner.record(planner.start(stepFor(planner, "after_other")), succeeded(Map.of()));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(taskRuns.onlyRun("after_other").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("wait").state()).isEqualTo(TaskRunState.WAITING);
+        assertThat(taskRuns.byTaskId("after_wait")).isEmpty();
+    }
+
+    @Test
+    void shouldSaveAWaitingTaskRunWithItsWakeTimeThenSucceedWithTheSameOutputs() {
+        var planner = open(revision(task("wait"), task("after_wait")));
+        var wait = planner.start(stepFor(planner, "wait"));
+
+        planner.record(wait, new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        var waiting = taskRuns.onlyRun("wait");
+        assertThat(waiting.state()).isEqualTo(TaskRunState.WAITING);
+        assertThat(waiting.outputs()).isEqualTo(Map.of("until", "2026-12-05T12:01:00Z"));
+        assertThat(planner.ready()).isEmpty();
+
+        now = NOON.plusSeconds(60);
+
+        assertThat(taskIds(planner.ready())).containsExactly("after_wait");
+        var woken = taskRuns.onlyRun("wait");
+        assertThat(woken.state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(woken.outputs()).isEqualTo(Map.of("until", "2026-12-05T12:01:00Z"));
+    }
+
+    @Test
+    void shouldGiveTheDependentsOfAWaitItsWakeTimeAsOutputsUntil() {
+        var planner = open(revision(task("wait"), task("after_wait")));
+        planner.record(planner.start(stepFor(planner, "wait")), new Outcome.WaitUntil(NOON));
+
+        var afterWait = planner.start(stepFor(planner, "after_wait"));
+
+        var resolved = new IdentityRenderer().resolve(
+                Map.of("value", "{{ outputs.wait.until }}"), afterWait.context().templateContext());
+        assertThat(resolved).containsEntry("value", "2026-12-05T12:00:00Z");
+    }
+
+    @Test
+    void shouldWakeAtTheEarliestWakeTimeWhileTaskRunsWait() {
+        var planner = open(revision(
+                dependingOn(task("long_wait")),
+                dependingOn(task("short_wait")),
+                task("after_short_wait")));
+        var longWait = planner.start(stepFor(planner, "long_wait"));
+        var shortWait = planner.start(stepFor(planner, "short_wait"));
+        assertThat(planner.nextWake()).isEmpty();
+
+        planner.record(longWait, new Outcome.WaitUntil(NOON.plusSeconds(3_600)));
+        planner.record(shortWait, new Outcome.WaitUntil(NOON.plusSeconds(5)));
+        assertThat(planner.nextWake()).contains(NOON.plusSeconds(5));
+
+        now = NOON.plusSeconds(5);
+        assertThat(taskIds(planner.ready())).containsExactly("after_short_wait");
+        assertThat(planner.nextWake()).contains(NOON.plusSeconds(3_600));
+    }
+
+    @Test
+    void shouldSuspendUntilTheEarliestWakeTimeWhenOnlyWaitingTaskRunsRemain() {
+        var planner = open(revision(
+                dependingOn(task("long_wait")),
+                dependingOn(task("short_wait"))));
+        var longWait = planner.start(stepFor(planner, "long_wait"));
+        var shortWait = planner.start(stepFor(planner, "short_wait"));
+
+        planner.record(longWait, new Outcome.WaitUntil(NOON.plusSeconds(3_600)));
+        planner.record(shortWait, new Outcome.WaitUntil(NOON.plusSeconds(5)));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Suspended(NOON.plusSeconds(5)));
+    }
+
+    @Test
+    void shouldSuspendWhileATaskRunIsWaitingWhenAnotherTaskFailedUnderContinue() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null,
+                dependingOn(task("wait")),
+                task("after_wait"),
+                dependingOn(task("broken"))));
+        var wait = planner.start(stepFor(planner, "wait"));
+        var broken = planner.start(stepFor(planner, "broken"));
+
+        planner.record(wait, new Outcome.WaitUntil(NOON.plusSeconds(60)));
+        planner.record(broken, failed("BOOM", "it broke"));
 
         assertThat(planner.ready()).isEmpty();
         assertThat(planner.verdict()).isEqualTo(new Verdict.Suspended(NOON.plusSeconds(60)));
-        assertThat(taskRuns.onlyRun("short_wait").state()).isEqualTo(TaskRunState.WAITING);
     }
 
     @Test
@@ -210,11 +294,32 @@ class ExecutionPlannerTest {
     }
 
     @Test
-    void shouldTreatAWaitingTaskRunAsSucceededWhenTheExecutionResumes() {
+    void shouldSucceedOnlyTheDueWaitingTaskRunWhenTheExecutionResumes() {
+        var revision = revision(
+                dependingOn(task("due_wait")),
+                task("after_due_wait"),
+                dependingOn(task("later_wait")),
+                task("after_later_wait"));
+        var execution = execution(revision);
+        var dueWait = taskRuns.save(waitingRun(execution, "due_wait", 1, "2026-12-05T11:59:00Z"));
+        var laterWait = taskRuns.save(waitingRun(execution, "later_wait", 2, "2026-12-05T13:00:00Z"));
+
+        var planner = open(revision, execution, List.of(dueWait, laterWait));
+
+        assertThat(taskIds(planner.ready())).containsExactly("after_due_wait");
+        assertThat(taskRuns.onlyRun("due_wait").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("due_wait").outputs())
+                .isEqualTo(Map.of("until", "2026-12-05T11:59:00Z"));
+        assertThat(taskRuns.onlyRun("later_wait").state()).isEqualTo(TaskRunState.WAITING);
+        assertThat(planner.nextWake()).contains(Instant.parse("2026-12-05T13:00:00Z"));
+    }
+
+    @Test
+    void shouldTreatAWaitingTaskRunWithoutAWakeTimeAsDueWhenTheExecutionResumes() {
         var revision = revision(task("wait"), task("after_wait"));
         var execution = execution(revision);
         var wait = taskRuns.save(TaskRun.create(execution.id(), new TaskId("wait"), NOOP, 1, Map.of())
-                .started().waiting());
+                .started().waiting(Map.of()));
 
         var planner = open(revision, execution, List.of(wait));
 
@@ -229,12 +334,17 @@ class ExecutionPlannerTest {
                 .orElseThrow(() -> new AssertionError(taskId + " is not ready"));
     }
 
+    private static TaskRun waitingRun(Execution execution, String taskId, int sequence, String until) {
+        return TaskRun.create(execution.id(), new TaskId(taskId), NOOP, sequence, Map.of())
+                .started().waiting(Map.of("until", until));
+    }
+
     private ExecutionPlanner open(WorkflowRevision revision) {
         return open(revision, execution(revision), List.of());
     }
 
     private ExecutionPlanner open(WorkflowRevision revision, Execution execution, List<TaskRun> rows) {
-        var planner = new ExecutionPlanner(taskRuns, TaskRunSequence.after(rows));
+        var planner = new ExecutionPlanner(taskRuns, TaskRunSequence.after(rows), () -> now);
         planner.open(execution, revision, rows);
         return planner;
     }

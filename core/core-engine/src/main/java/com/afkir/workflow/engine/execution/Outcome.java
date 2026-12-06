@@ -29,6 +29,7 @@ public sealed interface Outcome {
         }
     }
 
+    /** The Task holds back its dependents until {@code until}. */
     record WaitUntil(Instant until) implements Outcome {
     }
 
@@ -38,13 +39,14 @@ public sealed interface Outcome {
 
     /**
      * The given RUNNING Task run, ended by this Outcome: SUCCESS, FAILED (with code
-     * {@code UNEXPECTED_ERROR} for a crash) or Waiting. Not saved.
+     * {@code UNEXPECTED_ERROR} for a crash) or Waiting with outputs {@code {until}}, the wake
+     * time as an ISO-8601 instant in UTC. Not saved.
      */
     default TaskRun endedOn(TaskRun taskRun) {
         return switch (this) {
             case Succeeded s -> taskRun.withInputs(s.resolvedInputs()).succeeded(s.outputs());
             case Failed f -> taskRun.withInputs(f.resolvedInputs()).failed(f.code(), f.message());
-            case WaitUntil ignored -> taskRun.waiting();
+            case WaitUntil w -> taskRun.waiting(Map.of("until", w.until().toString()));
             case Crashed c -> taskRun.failed("UNEXPECTED_ERROR",
                     c.cause().getClass().getSimpleName() + ": " + c.cause().getMessage());
         };
