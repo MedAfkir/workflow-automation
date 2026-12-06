@@ -1,4 +1,3 @@
-import dagre from '@dagrejs/dagre';
 import {
   Background,
   BackgroundVariant,
@@ -10,11 +9,10 @@ import {
 import { GitBranch } from 'lucide-react';
 import { useMemo } from 'react';
 
+import { layoutTasks } from '@/features/workflows/lib/layout';
+
 import type { WorkflowTask } from '../types';
 import { WorkflowDagNode, type WorkflowNodeData } from './WorkflowDagNode';
-
-const NODE_WIDTH = 200;
-const NODE_HEIGHT = 56;
 
 const nodeTypes = {
   task: WorkflowDagNode,
@@ -117,7 +115,7 @@ function buildGraph(
       }
     }
   }
-  const positions = layout(tasks, edges);
+  const positions = layoutTasks(tasks, edges);
   const nodes: Node<WorkflowNodeData>[] = tasks.map((t) => ({
     id: t.id,
     type: 'task',
@@ -135,48 +133,4 @@ function buildGraph(
     nodes,
     edges,
   };
-}
-
-function layout(
-  tasks: WorkflowTask[],
-  edges: Edge[],
-): Map<
-  string,
-  {
-    x: number;
-    y: number;
-  }
-> {
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({
-    rankdir: 'TB',
-    nodesep: 48,
-    ranksep: 64,
-  });
-  for (const t of tasks) {
-    g.setNode(t.id, {
-      width: NODE_WIDTH,
-      height: NODE_HEIGHT,
-    });
-  }
-  for (const e of edges) {
-    g.setEdge(e.source, e.target);
-  }
-  dagre.layout(g);
-  const out = new Map<
-    string,
-    {
-      x: number;
-      y: number;
-    }
-  >();
-  for (const t of tasks) {
-    const n = g.node(t.id);
-    out.set(t.id, {
-      x: n.x - NODE_WIDTH / 2,
-      y: n.y - NODE_HEIGHT / 2,
-    });
-  }
-  return out;
 }

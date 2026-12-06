@@ -5,7 +5,7 @@ React Router, Zustand and React Flow.
 
 ## Requirements
 
-- Node.js 22 or later (CI runs on Node 24)
+- Node.js 22.12 or later (CI runs on Node 24)
 - pnpm 11, pinned in `package.json` (`packageManager`), so `corepack enable` installs the right one
 
 ## Run it
@@ -46,7 +46,8 @@ Prettier formats the code, ESLint checks it. Both run on the whole `frontend` fo
 | `pnpm lint:fix`     | Run ESLint and apply the automatic fixes (import order, ...) |
 | `pnpm fix`          | `lint:fix` then `format`, the one to run before committing   |
 | `pnpm typecheck`    | Run the TypeScript compiler without emitting                 |
-| `pnpm check`        | `typecheck` + `lint` + `format:check`, exactly what CI runs  |
+| `pnpm check`        | `typecheck` + `lint` + `format:check`, as CI runs it         |
+| `pnpm test`         | Run the unit tests once with Vitest, as CI runs it           |
 
 To work on a single file:
 
