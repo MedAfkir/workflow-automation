@@ -59,3 +59,17 @@ _Avoid_: paused execution, parked
 **Execution planner**:
 Keeps the record of every **Task run** of one **Execution** and works out from it what runs next, when a failed **Task run** is retried, and how the Execution ends.
 _Avoid_: execution journal, execution graph, execution state
+
+### Stopping
+
+**Kill**:
+A user's request to stop an **Execution**, or a single **Task run** together with its **Child task runs**, right away. Every Task run it reaches ends **Killed** and is never retried.
+_Avoid_: cancel, abort, stop, terminate
+
+**Killed**:
+How an **Execution** or a **Task run** ends after a **Kill**. For the rest of its Execution, a Killed Task run counts as a failure.
+_Avoid_: cancelled, aborted, stopped
+
+**Cancelled task run**:
+A **Task run** the engine stops because a failure elsewhere ends its **Execution**. It ends failed: a user did not ask for it, unlike a **Killed** one.
+_Avoid_: killed task run, interrupted task run
