@@ -16,6 +16,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
@@ -63,6 +64,50 @@ class TaskRunRepositoryIT extends IntegrationTestBase {
                 assertThat(attempt.startedAt()).isNotNull();
                 assertThat(attempt.endedAt()).isAfterOrEqualTo(attempt.startedAt());
             });
+        });
+    }
+
+    @Test
+    void shouldReadBackAPlannedAttemptWithItsEarliestStartTime() {
+        var execution = executions.save(
+                Execution.create(WorkflowId.generate(), UUID.randomUUID(), "MANUAL", null, Map.of()));
+        var earliestStart = Instant.parse("2026-12-06T12:00:00.050Z");
+        var taskRun = taskRuns.save(
+                TaskRun.create(execution.id(), new TaskId("fetch"), "test.Fetch", 1, Map.of()).started());
+        taskRuns.save(taskRun.attemptFailed("FLAKY", "timed out").nextAttemptPlanned(earliestStart));
+
+        var read = taskRuns.findByExecutionIdOrderBySequence(execution.id());
+
+        assertThat(read).singleElement().satisfies(fetch -> {
+            assertThat(fetch.state()).isEqualTo(TaskRunState.RUNNING);
+            assertThat(fetch.attempts())
+                    .extracting(Attempt::number, Attempt::state, Attempt::earliestStartAt)
+                    .containsExactly(
+                            tuple(1, AttemptState.FAILED, null),
+                            tuple(2, AttemptState.PENDING, earliestStart));
+            assertThat(fetch.plannedAttempt()).hasValueSatisfying(
+                    planned -> assertThat(planned.startedAt()).isNull());
+        });
+    }
+
+    @Test
+    void shouldForgetThePlannedAttemptOfACancelledTaskRun() {
+        var execution = executions.save(
+                Execution.create(WorkflowId.generate(), UUID.randomUUID(), "MANUAL", null, Map.of()));
+        var taskRun = taskRuns.save(
+                TaskRun.create(execution.id(), new TaskId("fetch"), "test.Fetch", 1, Map.of()).started());
+        taskRun = taskRuns.save(taskRun.attemptFailed("FLAKY", "timed out")
+                .nextAttemptPlanned(Instant.parse("2026-12-06T12:00:00Z")));
+        taskRuns.save(taskRun.cancelled("Cancelled: Task broken failed"));
+
+        var read = taskRuns.findByExecutionIdOrderBySequence(execution.id());
+
+        assertThat(read).singleElement().satisfies(fetch -> {
+            assertThat(fetch.state()).isEqualTo(TaskRunState.FAILED);
+            assertThat(fetch.errorCode()).isEqualTo("CANCELLED");
+            assertThat(fetch.attempts())
+                    .extracting(Attempt::number, Attempt::state)
+                    .containsExactly(tuple(1, AttemptState.FAILED));
         });
     }
 }

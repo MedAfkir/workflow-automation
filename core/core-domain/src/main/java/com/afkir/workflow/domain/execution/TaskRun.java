@@ -6,13 +6,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 
 /**
- * One run of a Task within an Execution. It holds its {@link Attempt}s in the order they
- * started; a retry is a new Attempt of the same Task run. Its own state, inputs, outputs and
- * error are those of the Task run as a whole, which its dependents read.
+ * One run of a Task within an Execution. It holds its {@link Attempt}s in order, the last of
+ * them possibly a planned one that has not started; a retry is a new Attempt of the same
+ * Task run. Its own state, inputs, outputs and error are those of the Task run as a whole,
+ * which its dependents read.
  */
 public record TaskRun(
         UUID id,
@@ -52,6 +54,13 @@ public record TaskRun(
         return attempts.isEmpty() ? 0 : attempts.getLast().number();
     }
 
+    /** Its next Attempt, planned as PENDING and not started yet, if there is one. */
+    public Optional<Attempt> plannedAttempt() {
+        return attempts.isEmpty() || attempts.getLast().state() != AttemptState.PENDING
+                ? Optional.empty()
+                : Optional.of(attempts.getLast());
+    }
+
     public static TaskRun create(ExecutionId execId, TaskId taskId, String taskType,
                                  int sequence, Map<String, Object> inputs) {
         return createChild(execId, taskId, taskType, null, null, sequence, inputs);
@@ -82,12 +91,16 @@ public record TaskRun(
     }
 
     /**
-     * Starts its next Attempt. The Task run is RUNNING from its first Attempt on and keeps
-     * the start time of that first Attempt.
+     * Starts its next Attempt: the planned one if there is one, otherwise a new one. The Task
+     * run is RUNNING from its first Attempt on and keeps the start time of that first Attempt.
      */
     public TaskRun started() {
         var next = new ArrayList<>(attempts);
-        next.add(Attempt.running(latestAttemptNumber() + 1));
+        if (plannedAttempt().isPresent()) {
+            next.set(next.size() - 1, next.getLast().started());
+        } else {
+            next.add(Attempt.running(latestAttemptNumber() + 1));
+        }
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
                 sequence, TaskRunState.RUNNING,
@@ -108,6 +121,18 @@ public record TaskRun(
                 withRunningAttempt(attempt -> attempt.failed(errorCode, errorMessage)));
     }
 
+    /** Plans its next Attempt as PENDING, to start no earlier than {@code earliestStartAt}. */
+    public TaskRun nextAttemptPlanned(Instant earliestStartAt) {
+        var next = new ArrayList<>(attempts);
+        next.add(Attempt.planned(latestAttemptNumber() + 1, earliestStartAt));
+        return new TaskRun(id, executionId, taskId, taskType,
+                parentTaskRunId, iteration,
+                sequence, state,
+                inputs, outputs, errorMessage, errorCode,
+                startedAt, endedAt, createdAt,
+                next);
+    }
+
     public TaskRun succeeded(Map<String, Object> outs) {
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
@@ -124,6 +149,20 @@ public record TaskRun(
                 inputs, outputs, errorMessage, errorCode,
                 startedAt, Instant.now(), createdAt,
                 withRunningAttempt(attempt -> attempt.failed(errorCode, errorMessage)));
+    }
+
+    /**
+     * Ends the Task run as FAILED with code CANCELLED. Its planned Attempt, which will never
+     * start, is dropped; a running Attempt ends FAILED with the same error.
+     */
+    public TaskRun cancelled(String errorMessage) {
+        var kept = plannedAttempt().isPresent() ? attempts.subList(0, attempts.size() - 1) : attempts;
+        return new TaskRun(id, executionId, taskId, taskType,
+                parentTaskRunId, iteration,
+                sequence, state,
+                inputs, outputs, this.errorMessage, this.errorCode,
+                startedAt, endedAt, createdAt,
+                kept).failed("CANCELLED", errorMessage);
     }
 
     /** The Task run waits until a wake time; its running Attempt ended with {@code outs}. */

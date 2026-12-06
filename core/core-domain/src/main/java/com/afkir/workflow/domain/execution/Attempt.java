@@ -5,7 +5,8 @@ import java.util.Map;
 
 /**
  * One go at carrying out a {@link TaskRun}, numbered in the order its Attempts started. It
- * keeps the inputs, outputs and error of this Attempt only.
+ * keeps the inputs, outputs and error of this Attempt only. A PENDING Attempt is a planned
+ * retry: it may not start before {@code earliestStartAt}.
  */
 public record Attempt(
         int number,
@@ -14,6 +15,7 @@ public record Attempt(
         Map<String, Object> outputs,
         String errorMessage,
         String errorCode,
+        Instant earliestStartAt,
         Instant startedAt,
         Instant endedAt
 ) {
@@ -25,23 +27,32 @@ public record Attempt(
         outputs = outputs == null ? Map.of() : Map.copyOf(outputs);
     }
 
+    static Attempt planned(int number, Instant earliestStartAt) {
+        return new Attempt(number, AttemptState.PENDING, Map.of(), Map.of(), null, null,
+                earliestStartAt, null, null);
+    }
+
     static Attempt running(int number) {
-        return new Attempt(number, AttemptState.RUNNING, Map.of(), Map.of(), null, null,
-                Instant.now(), null);
+        return planned(number, null).started();
+    }
+
+    Attempt started() {
+        return new Attempt(number, AttemptState.RUNNING, inputs, outputs, errorMessage, errorCode,
+                earliestStartAt, Instant.now(), endedAt);
     }
 
     Attempt withInputs(Map<String, Object> resolvedInputs) {
         return new Attempt(number, state, resolvedInputs, outputs, errorMessage, errorCode,
-                startedAt, endedAt);
+                earliestStartAt, startedAt, endedAt);
     }
 
     Attempt succeeded(Map<String, Object> outs) {
         return new Attempt(number, AttemptState.SUCCESS, inputs, outs, null, null,
-                startedAt, Instant.now());
+                earliestStartAt, startedAt, Instant.now());
     }
 
     Attempt failed(String code, String message) {
         return new Attempt(number, AttemptState.FAILED, inputs, outputs, message, code,
-                startedAt, Instant.now());
+                earliestStartAt, startedAt, Instant.now());
     }
 }

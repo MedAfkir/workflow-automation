@@ -9,7 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -21,7 +20,6 @@ import java.util.concurrent.StructuredTaskScope.Joiner;
 public class StepExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(StepExecutor.class);
-    private static final long CANCEL_CHECK_MILLIS = 500L;
 
     private final TaskExecutor taskExecutor;
     private final FlowableExecutor flowableExecutor;
@@ -39,72 +37,28 @@ public class StepExecutor {
     }
 
     /**
-     * Runs one started Task run to its end on the calling thread. The Task run's own final
-     * state is left to the planner, but this still saves what the planner does not write
-     * yet: each failed Attempt and the next Attempt of a retried Task, and the Child task
-     * runs of a Flowable task, which run inside their parent's Task run. Child task runs are
-     * numbered from {@code sequence}.
+     * Runs one Attempt of a started Task run to its end on the calling thread and says how it
+     * ended. The Task run itself is left to the planner, but this still saves the Child task
+     * runs of a Flowable task, which run inside their parent's Task run, numbered from
+     * {@code sequence}.
      */
-    public Completion execute(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
+    public Outcome execute(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
         return switch (registry.require(started.task().type()).kind()) {
             case RUNNABLE -> runRunnable(started, cancellation);
-            case FLOWABLE -> new Completion(started,
-                    runFlowable(started.task(), started.context(), sequence, cancellation));
+            case FLOWABLE -> runFlowable(started.task(), started.context(), sequence, cancellation);
         };
     }
 
-    private Completion runRunnable(StartedTaskRun asStarted, CancellationToken cancellation) {
-        var task = asStarted.task();
-        var policy = task.retryPolicy();
-        int maxAttempts = policy != null ? policy.maxAttempts() : 1;
-        var started = asStarted;
-
-        while (true) {
-            int attempt = started.taskRun().latestAttemptNumber();
-            TaskExecutionOutcome result;
-            try {
-                result = taskExecutor.execute(task, started.context(), cancellation);
-            } catch (Throwable t) {
-                // Caught here rather than by the runner, whose snapshot of the Task run
-                // predates the Attempts saved below.
-                return new Completion(started, new Outcome.Crashed(t));
-            }
-            var outcome = toOutcome(result);
-
-            if (result instanceof TaskExecutionOutcome.Success) {
-                if (attempt > 1) {
-                    log.info("Task {} succeeded on attempt {}/{}", task.id().value(), attempt, maxAttempts);
-                } else {
-                    log.info("Task {} succeeded", task.id().value());
-                }
-                return new Completion(started, outcome);
-            }
-
-            var failure = (TaskExecutionOutcome.Failure) result;
-            log.warn("Task {} attempt {}/{} failed [{}]: {}",
-                    task.id().value(), attempt, maxAttempts,
-                    failure.errorCode(), failure.errorMessage());
-
-            boolean canRetry = failure.retryable()
-                    && policy != null
-                    && attempt < maxAttempts;
-            if (!canRetry) {
-                return new Completion(started, outcome);
-            }
-
-            started = started.withTaskRun(taskRunRepository.save(started.taskRun()
-                    .withInputs(failure.resolvedInputs())
-                    .attemptFailed(failure.errorCode(), failure.errorMessage())));
-            var delay = policy.computeDelay(attempt);
-            log.info("Task {} will retry in {} (next attempt {}/{})",
-                    task.id().value(), delay, attempt + 1, maxAttempts);
-            if (!sleepCancellable(delay, cancellation)) {
-                log.info("Task {} cancelled during retry delay", task.id().value());
-                return new Completion(started, outcome);
-            }
-
-            started = started.withTaskRun(taskRunRepository.save(started.taskRun().started()));
+    private Outcome runRunnable(StartedTaskRun started, CancellationToken cancellation) {
+        var task = started.task();
+        var attempt = started.taskRun().latestAttemptNumber();
+        var outcome = toOutcome(taskExecutor.execute(task, started.context(), cancellation));
+        if (outcome instanceof Outcome.Failed failed) {
+            log.warn("Task {} Attempt {} failed [{}]: {}", task.id().value(), attempt, failed.code(), failed.message());
+        } else {
+            log.info("Task {} Attempt {} succeeded", task.id().value(), attempt);
         }
+        return outcome;
     }
 
     private Outcome runFlowable(TaskDefinition task,
@@ -114,7 +68,7 @@ public class StepExecutor {
         return switch (flowableExecutor.execute(task, context)) {
             case StepResult.Continue c -> new Outcome.Succeeded(c.outputs(), Map.of());
             case StepResult.Wait w -> new Outcome.WaitUntil(w.until());
-            case StepResult.Fail f -> new Outcome.Failed(f.code(), f.message(), Map.of());
+            case StepResult.Fail f -> new Outcome.Failed(f.code(), f.message(), Map.of(), false);
             case StepResult.Spawn spawn -> spawn.concurrency() != null && spawn.concurrency() > 1
                     && !spawn.children().isEmpty()
                     ? runChildrenInParallel(spawn, context, sequence, cancellation)
@@ -128,7 +82,7 @@ public class StepExecutor {
                                        CancellationToken cancellation) {
         for (var child : spawn.children()) {
             if (cancellation.isCancelled()) {
-                return new Outcome.Failed("CANCELLED", "Execution killed", Map.of());
+                return new Outcome.Failed("CANCELLED", "Execution killed", Map.of(), false);
             }
             var outcome = runChild(child, parentContext, sequence, cancellation);
             switch (outcome) {
@@ -136,7 +90,7 @@ public class StepExecutor {
                 case Outcome.Failed failed -> {
                     return new Outcome.Failed(failed.code(),
                             "Child " + child.taskDef().id().value() + " failed: " + failed.message(),
-                            Map.of());
+                            Map.of(), false);
                 }
                 case Outcome.WaitUntil _, Outcome.Crashed _ -> {
                     return outcome;
@@ -181,7 +135,7 @@ public class StepExecutor {
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 return new Outcome.Failed("INTERRUPTED",
-                        "Interrupted while awaiting parallel children", Map.of());
+                        "Interrupted while awaiting parallel children", Map.of(), false);
             }
 
             for (var fork : forks) {
@@ -221,7 +175,7 @@ public class StepExecutor {
 
         if (failureCode != null) {
             log.warn("Flowable {} parallel children failed: {}", parentContext.taskRunId(), failureMessage);
-            return new Outcome.Failed(failureCode, failureMessage, Map.of());
+            return new Outcome.Failed(failureCode, failureMessage, Map.of(), false);
         }
         log.info("Flowable {} parallel children completed ({} children, concurrency={})",
                 parentContext.taskRunId(), spawn.children().size(), concurrency);
@@ -252,23 +206,7 @@ public class StepExecutor {
         return switch (result) {
             case TaskExecutionOutcome.Success s -> new Outcome.Succeeded(s.outputs(), s.resolvedInputs());
             case TaskExecutionOutcome.Failure f ->
-                    new Outcome.Failed(f.errorCode(), f.errorMessage(), f.resolvedInputs());
+                    new Outcome.Failed(f.errorCode(), f.errorMessage(), f.resolvedInputs(), f.retryable());
         };
-    }
-
-    private boolean sleepCancellable(Duration delay, CancellationToken cancellation) {
-        long endMillis = System.currentTimeMillis() + delay.toMillis();
-        while (System.currentTimeMillis() < endMillis) {
-            if (cancellation.isCancelled()) return false;
-            long remaining = endMillis - System.currentTimeMillis();
-            if (remaining <= 0) break;
-            try {
-                Thread.sleep(Math.min(CANCEL_CHECK_MILLIS, remaining));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        }
-        return true;
     }
 }

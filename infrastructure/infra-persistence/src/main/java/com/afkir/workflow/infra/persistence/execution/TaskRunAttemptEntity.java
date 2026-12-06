@@ -44,6 +44,9 @@ public class TaskRunAttemptEntity {
     @Column(name = "error_code", length = 64)
     private String errorCode;
 
+    @Column(name = "earliest_start_at")
+    private Instant earliestStartAt;
+
     @Column(name = "started_at")
     private Instant startedAt;
 
@@ -76,6 +79,9 @@ public class TaskRunAttemptEntity {
 
     public String getErrorCode() { return errorCode; }
     public void setErrorCode(String errorCode) { this.errorCode = errorCode; }
+
+    public Instant getEarliestStartAt() { return earliestStartAt; }
+    public void setEarliestStartAt(Instant earliestStartAt) { this.earliestStartAt = earliestStartAt; }
 
     public Instant getStartedAt() { return startedAt; }
     public void setStartedAt(Instant startedAt) { this.startedAt = startedAt; }

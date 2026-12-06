@@ -116,9 +116,13 @@ public class WorkflowRunner {
                         }
                     }
                     if (inFlight == 0) break;
-                    // Once cancelled, ready() is no longer called to wake a Waiting Task run,
-                    // so a wake time that has passed would never clear: wait for completions only.
-                    var wake = cancellation.isCancelled() ? Optional.<Instant>empty() : planner.nextWake();
+                    // Once cancelled, ready() is no longer called, and at the cap a planned Attempt
+                    // that is due cannot start, so a wake time that has passed would never clear:
+                    // wait for completions only.
+                    var capReached = concurrencyMax != null && inFlight >= concurrencyMax;
+                    var wake = cancellation.isCancelled() || capReached
+                            ? Optional.<Instant>empty()
+                            : planner.nextWake();
                     var completion = nextCompletion(completions, wake);
                     if (completion != null) {
                         inFlight--;
@@ -143,7 +147,7 @@ public class WorkflowRunner {
 
     private Completion work(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
         try {
-            return stepExecutor.execute(started, sequence, cancellation);
+            return new Completion(started, stepExecutor.execute(started, sequence, cancellation));
         } catch (Throwable t) {
             log.error("Task run {} of task {} crashed: {}",
                     started.taskRun().id(), started.task().id().value(), t.toString(), t);

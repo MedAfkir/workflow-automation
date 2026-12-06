@@ -37,7 +37,7 @@ One run of a **Task** within an **Execution**, carried out in one or more **Atte
 _Avoid_: step run, task instance
 
 **Attempt**:
-One go at carrying out a **Task run**, numbered from 1. A retry is a new Attempt of the same **Task run**; each Attempt keeps its own inputs, outputs and error.
+One go at carrying out a **Task run**, numbered from 1. A retry is a new Attempt of the same **Task run**, which may not start before its retry delay has passed; each Attempt keeps its own inputs, outputs and error.
 _Avoid_: try, retry number
 
 **Child task run**:
@@ -53,7 +53,7 @@ The state of a **Task run** paused until a wake time. Only the **Tasks** that de
 _Avoid_: sleeping, paused
 
 **Suspended execution**:
-An **Execution** with nothing left to run until a **Waiting** **Task run** wakes. No worker is busy with it in the meantime.
+An **Execution** with nothing left to run until a **Waiting** **Task run** wakes or the next **Attempt** of a **Task run** is due. No worker is busy with it in the meantime.
 _Avoid_: paused execution, parked
 
 **Execution planner**:

@@ -58,6 +58,8 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
         var attempts = taskRun.attempts().stream()
                 .map(attempt -> attemptJpa.save(toEntity(taskRun.id(), attempt)))
                 .toList();
+        // A cancelled Task run no longer holds the Attempt it had planned.
+        attemptJpa.deleteAfter(taskRun.id(), taskRun.latestAttemptNumber());
         return toDomain(saved, attempts);
     }
 
@@ -82,6 +84,7 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
         entity.setOutputs(mapper.valueToTree(attempt.outputs()));
         entity.setErrorMessage(attempt.errorMessage());
         entity.setErrorCode(attempt.errorCode());
+        entity.setEarliestStartAt(attempt.earliestStartAt());
         entity.setStartedAt(attempt.startedAt());
         entity.setEndedAt(attempt.endedAt());
         return entity;
@@ -116,6 +119,7 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
                 jsonToMap(e.getOutputs()),
                 e.getErrorMessage(),
                 e.getErrorCode(),
+                e.getEarliestStartAt(),
                 e.getStartedAt(),
                 e.getEndedAt()
         );
