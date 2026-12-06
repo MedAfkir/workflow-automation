@@ -8,8 +8,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Hands out the sequence numbers of one Execution's Task runs, continuing after the rows
  * already saved. Thread-safe: the {@link ExecutionPlanner} numbers the Task runs it starts
- * on the runner thread, while workers number the retry Attempts and Child task runs they
- * still write themselves.
+ * on the runner thread, while workers number the Child task runs they still write
+ * themselves.
  */
 public final class TaskRunSequence {
 

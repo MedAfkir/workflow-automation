@@ -1,5 +1,7 @@
 package com.afkir.workflow.infra.persistence.execution;
 
+import com.afkir.workflow.domain.execution.Attempt;
+import com.afkir.workflow.domain.execution.AttemptState;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunRepository;
@@ -12,15 +14,21 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Component
 public class TaskRunRepositoryAdapter implements TaskRunRepository {
 
     private final TaskRunJpaRepository jpa;
+    private final TaskRunAttemptJpaRepository attemptJpa;
     private final ObjectMapper mapper;
 
-    public TaskRunRepositoryAdapter(TaskRunJpaRepository jpa, ObjectMapper mapper) {
+    public TaskRunRepositoryAdapter(TaskRunJpaRepository jpa,
+                                    TaskRunAttemptJpaRepository attemptJpa,
+                                    ObjectMapper mapper) {
         this.jpa = jpa;
+        this.attemptJpa = attemptJpa;
         this.mapper = mapper;
     }
 
@@ -38,7 +46,6 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
         entity.setIteration(taskRun.iteration());
         entity.setSequence(taskRun.sequence());
         entity.setState(taskRun.state().name());
-        entity.setAttempt(taskRun.attempt());
         entity.setInputs(mapper.valueToTree(taskRun.inputs()));
         entity.setOutputs(mapper.valueToTree(taskRun.outputs()));
         entity.setErrorMessage(taskRun.errorMessage());
@@ -48,17 +55,39 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
         if (entity.getCreatedAt() == null) entity.setCreatedAt(taskRun.createdAt());
 
         var saved = jpa.save(entity);
-        return toDomain(saved);
+        var attempts = taskRun.attempts().stream()
+                .map(attempt -> attemptJpa.save(toEntity(taskRun.id(), attempt)))
+                .toList();
+        return toDomain(saved, attempts);
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<TaskRun> findByExecutionIdOrderBySequence(ExecutionId executionId) {
-        return jpa.findByExecutionIdOrderBySequence(executionId.value())
-                .stream().map(this::toDomain).toList();
+        var entities = jpa.findByExecutionIdOrderBySequence(executionId.value());
+        if (entities.isEmpty()) return List.of();
+        var attempts = attemptJpa.findByTaskRunIdInOrderByNumber(
+                        entities.stream().map(TaskRunEntity::getId).toList())
+                .stream()
+                .collect(Collectors.groupingBy(TaskRunAttemptEntity::getTaskRunId));
+        return entities.stream()
+                .map(e -> toDomain(e, attempts.getOrDefault(e.getId(), List.of())))
+                .toList();
     }
 
-    private TaskRun toDomain(TaskRunEntity e) {
+    private TaskRunAttemptEntity toEntity(UUID taskRunId, Attempt attempt) {
+        var entity = new TaskRunAttemptEntity(taskRunId, attempt.number());
+        entity.setState(attempt.state().name());
+        entity.setInputs(mapper.valueToTree(attempt.inputs()));
+        entity.setOutputs(mapper.valueToTree(attempt.outputs()));
+        entity.setErrorMessage(attempt.errorMessage());
+        entity.setErrorCode(attempt.errorCode());
+        entity.setStartedAt(attempt.startedAt());
+        entity.setEndedAt(attempt.endedAt());
+        return entity;
+    }
+
+    private TaskRun toDomain(TaskRunEntity e, List<TaskRunAttemptEntity> attempts) {
         return new TaskRun(
                 e.getId(),
                 new ExecutionId(e.getExecutionId()),
@@ -68,14 +97,27 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
                 e.getIteration(),
                 e.getSequence(),
                 TaskRunState.valueOf(e.getState()),
-                e.getAttempt(),
                 jsonToMap(e.getInputs()),
                 jsonToMap(e.getOutputs()),
                 e.getErrorMessage(),
                 e.getErrorCode(),
                 e.getStartedAt(),
                 e.getEndedAt(),
-                e.getCreatedAt()
+                e.getCreatedAt(),
+                attempts.stream().map(this::toDomain).toList()
+        );
+    }
+
+    private Attempt toDomain(TaskRunAttemptEntity e) {
+        return new Attempt(
+                e.getNumber(),
+                AttemptState.valueOf(e.getState()),
+                jsonToMap(e.getInputs()),
+                jsonToMap(e.getOutputs()),
+                e.getErrorMessage(),
+                e.getErrorCode(),
+                e.getStartedAt(),
+                e.getEndedAt()
         );
     }
 

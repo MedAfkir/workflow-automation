@@ -36,9 +36,6 @@ public class TaskRunEntity {
     @Column(nullable = false, length = 32)
     private String state;
 
-    @Column(nullable = false)
-    private int attempt = 1;
-
     @Type(JsonBinaryType.class)
     @Column(columnDefinition = "jsonb")
     private JsonNode inputs;
@@ -88,9 +85,6 @@ public class TaskRunEntity {
 
     public String getState() { return state; }
     public void setState(String state) { this.state = state; }
-
-    public int getAttempt() { return attempt; }
-    public void setAttempt(int attempt) { this.attempt = attempt; }
 
     public JsonNode getInputs() { return inputs; }
     public void setInputs(JsonNode inputs) { this.inputs = inputs; }

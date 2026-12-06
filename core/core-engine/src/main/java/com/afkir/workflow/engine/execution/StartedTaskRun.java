@@ -12,10 +12,10 @@ import com.afkir.workflow.domain.task.TaskDefinition;
 public record StartedTaskRun(TaskRun taskRun, TaskDefinition task, ExecutionContext context) {
 
     /**
-     * The same Task, continued on the RUNNING row of its next Attempt. A worker that retries
-     * hands back the StartedTaskRun of its last Attempt, so the planner records the Outcome on it.
+     * The same Task run, carrying a later state of its row. A worker that retries hands back
+     * the Task run with the Attempts it saved, so the planner records the Outcome on them.
      */
-    public StartedTaskRun nextAttempt(TaskRun attempt) {
-        return new StartedTaskRun(attempt, task, context.forTaskRun(attempt.id()));
+    public StartedTaskRun withTaskRun(TaskRun later) {
+        return new StartedTaskRun(later, task, context);
     }
 }

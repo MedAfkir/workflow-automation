@@ -1,5 +1,7 @@
 package com.afkir.workflow.engine.execution;
 
+import com.afkir.workflow.domain.execution.Attempt;
+import com.afkir.workflow.domain.execution.AttemptState;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
@@ -151,13 +153,18 @@ class WorkflowRunnerTest {
     }
 
     @Test
-    void shouldRetryAFailedTaskAsANewTaskRunWithTheNextAttempt() {
+    void shouldRetryAFailedTaskAsTheNextAttemptOfTheSameTaskRun() {
         var execution = run(revision(retrying(task("flaky", "test.FlakyPlugin", Map.of()), 2)));
 
         assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
-        assertThat(taskRuns.byTaskId("flaky"))
-                .extracting(TaskRun::attempt, TaskRun::state)
-                .containsExactly(tuple(1, TaskRunState.FAILED), tuple(2, TaskRunState.SUCCESS));
+        var flaky = taskRuns.onlyRun("flaky");
+        assertThat(flaky.state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(flaky.outputs()).isEqualTo(Map.of("run", 2));
+        assertThat(flaky.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode, Attempt::outputs)
+                .containsExactly(
+                        tuple(1, AttemptState.FAILED, "FLAKY", Map.of()),
+                        tuple(2, AttemptState.SUCCESS, null, Map.of("run", 2)));
     }
 
     @Test
@@ -165,11 +172,14 @@ class WorkflowRunnerTest {
         var execution = run(revision(retrying(task("crashy", "test.CrashesOnRetryPlugin", Map.of()), 2)));
 
         assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
-        assertThat(taskRuns.byTaskId("crashy"))
-                .extracting(TaskRun::attempt, TaskRun::state, TaskRun::errorCode)
+        var crashy = taskRuns.onlyRun("crashy");
+        assertThat(crashy.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(crashy.errorCode()).isEqualTo("UNEXPECTED_ERROR");
+        assertThat(crashy.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
                 .containsExactly(
-                        tuple(1, TaskRunState.FAILED, "FLAKY"),
-                        tuple(2, TaskRunState.FAILED, "UNEXPECTED_ERROR"));
+                        tuple(1, AttemptState.FAILED, "FLAKY"),
+                        tuple(2, AttemptState.FAILED, "UNEXPECTED_ERROR"));
     }
 
     @Test
