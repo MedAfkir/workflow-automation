@@ -12,8 +12,9 @@ import java.time.Duration;
 
 @Plugin(
         id = "io.workflowplatform.builtin.Wait",
-        version = "1.0.0",
-        description = "Pauses the workflow execution for a duration. Execution is suspended and resumed later.",
+        version = "2.0.0",
+        description = "Holds back the tasks that depend on it for a duration; other tasks keep running. "
+                + "Its outputs give the wake time as an ISO-8601 instant: {until}.",
         categories = {"orchestration"}
 )
 @Component
@@ -37,7 +38,7 @@ public class Wait implements FlowableTask<Wait.Input> {
 
     @Override
     public FlowableResult evaluate(RunContext<Input> ctx) {
-        ctx.logger().info("Wait: suspending execution for {}", ctx.input().duration());
+        ctx.logger().info("Wait: holding back dependent tasks for {}", ctx.input().duration());
         return new FlowableResult.WaitFor(ctx.input().duration());
     }
 

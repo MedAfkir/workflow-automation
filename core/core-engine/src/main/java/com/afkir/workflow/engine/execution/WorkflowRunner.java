@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
@@ -60,7 +61,7 @@ public class WorkflowRunner {
 
         var existingRuns = taskRunRepository.findByExecutionIdOrderBySequence(executionId);
         var sequence = TaskRunSequence.after(existingRuns);
-        var planner = new ExecutionPlanner(taskRunRepository, sequence);
+        var planner = new ExecutionPlanner(taskRunRepository, sequence, InstantSource.system());
         planner.open(execution, revision, existingRuns);
 
         var concurrencyMax = revision.definition().concurrency().max();
@@ -115,7 +116,10 @@ public class WorkflowRunner {
                         }
                     }
                     if (inFlight == 0) break;
-                    var completion = nextCompletion(completions, planner.nextWake());
+                    // Once cancelled, ready() is no longer called to wake a Waiting Task run,
+                    // so a wake time that has passed would never clear: wait for completions only.
+                    var wake = cancellation.isCancelled() ? Optional.<Instant>empty() : planner.nextWake();
+                    var completion = nextCompletion(completions, wake);
                     if (completion != null) {
                         inFlight--;
                         planner.record(completion.started(), completion.outcome());
@@ -154,7 +158,7 @@ public class WorkflowRunner {
             return completions.take();
         }
         var timeout = Duration.between(Instant.now(), wake.get());
-        return completions.poll(Math.max(0, timeout.toMillis()), TimeUnit.MILLISECONDS);
+        return completions.poll(Math.max(0, timeout.toNanos()), TimeUnit.NANOSECONDS);
     }
 
     private Execution conclude(ExecutionPlanner planner,
