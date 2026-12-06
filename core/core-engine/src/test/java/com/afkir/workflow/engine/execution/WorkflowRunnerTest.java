@@ -153,23 +153,44 @@ class WorkflowRunnerTest {
     }
 
     @Test
-    void shouldRetryAFailedTaskAsTheNextAttemptOfTheSameTaskRun() {
-        var execution = run(revision(retrying(task("flaky", "test.FlakyPlugin", Map.of()), 2)));
+    void shouldSuspendUntilTheNextAttemptIsDueAndStartItOnResume() throws InterruptedException {
+        var suspended = run(revision(retrying(task("flaky", "test.FlakyPlugin", Map.of()), 2)));
 
-        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(suspended.state()).isEqualTo(ExecutionState.CREATED);
+        var planned = taskRuns.onlyRun("flaky");
+        assertThat(planned.attempts())
+                .extracting(Attempt::number, Attempt::state)
+                .containsExactly(tuple(1, AttemptState.FAILED), tuple(2, AttemptState.PENDING));
+        assertThat(suspended.waitUntil()).isEqualTo(planned.attempts().getLast().earliestStartAt());
+
+        var resumed = resumeWhenDue(suspended);
+
+        assertThat(resumed.state()).isEqualTo(ExecutionState.SUCCESS);
         var flaky = taskRuns.onlyRun("flaky");
-        assertThat(flaky.state()).isEqualTo(TaskRunState.SUCCESS);
         assertThat(flaky.outputs()).isEqualTo(Map.of("run", 2));
         assertThat(flaky.attempts())
-                .extracting(Attempt::number, Attempt::state, Attempt::errorCode, Attempt::outputs)
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
                 .containsExactly(
-                        tuple(1, AttemptState.FAILED, "FLAKY", Map.of()),
-                        tuple(2, AttemptState.SUCCESS, null, Map.of("run", 2)));
+                        tuple(1, AttemptState.FAILED, "FLAKY"),
+                        tuple(2, AttemptState.SUCCESS, null));
     }
 
     @Test
-    void shouldFailTheAttemptThatCrashedWhenARetryThrows() {
-        var execution = run(revision(retrying(task("crashy", "test.CrashesOnRetryPlugin", Map.of()), 2)));
+    void shouldStartAnotherTaskRunWhileTheNextAttemptOfARetriedTaskIsNotDue() {
+        var execution = run(revision(ErrorHandling.FAIL_FAST, 1,
+                retrying(dependingOn(task("flaky", "test.FlakyPlugin", Map.of())), 2),
+                dependingOn(sleeping("other", 300))));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        var attempts = taskRuns.onlyRun("flaky").attempts();
+        assertThat(taskRuns.onlyRun("other").startedAt())
+                .isBetween(attempts.getFirst().endedAt(), attempts.getLast().startedAt());
+    }
+
+    @Test
+    void shouldFailTheAttemptThatCrashedWhenARetryThrows() throws InterruptedException {
+        var execution = resumeWhenDue(
+                run(revision(retrying(task("crashy", "test.CrashesOnRetryPlugin", Map.of()), 2))));
 
         assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
         var crashy = taskRuns.onlyRun("crashy");
@@ -232,6 +253,13 @@ class WorkflowRunnerTest {
         workflows.revisions.put(revision.id(), revision);
         var execution = executions.save(execution(revision));
         return runner.run(execution.id(), LEASE);
+    }
+
+    /** Runs a suspended Execution again once its wake time has passed, as the dispatcher would. */
+    private Execution resumeWhenDue(Execution suspended) throws InterruptedException {
+        assertThat(suspended.state()).isEqualTo(ExecutionState.CREATED);
+        Thread.sleep(Math.max(0, Duration.between(Instant.now(), suspended.waitUntil()).toMillis() + 1));
+        return runner.run(suspended.id(), LEASE);
     }
 
     private List<TaskRun> childRuns() {

@@ -10,12 +10,4 @@ import com.afkir.workflow.domain.task.TaskDefinition;
  * threads freely.
  */
 public record StartedTaskRun(TaskRun taskRun, TaskDefinition task, ExecutionContext context) {
-
-    /**
-     * The same Task run, carrying a later state of its row. A worker that retries hands back
-     * the Task run with the Attempts it saved, so the planner records the Outcome on them.
-     */
-    public StartedTaskRun withTaskRun(TaskRun later) {
-        return new StartedTaskRun(later, task, context);
-    }
 }

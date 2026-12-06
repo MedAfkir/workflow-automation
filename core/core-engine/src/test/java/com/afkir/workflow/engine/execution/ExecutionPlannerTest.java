@@ -1,5 +1,7 @@
 package com.afkir.workflow.engine.execution;
 
+import com.afkir.workflow.domain.execution.Attempt;
+import com.afkir.workflow.domain.execution.AttemptState;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunState;
@@ -16,9 +18,11 @@ import static com.afkir.workflow.engine.execution.WorkflowFixtures.NOOP;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.allowingFailure;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.dependingOn;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.execution;
+import static com.afkir.workflow.engine.execution.WorkflowFixtures.retrying;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.revision;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.task;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 class ExecutionPlannerTest {
 
@@ -327,6 +331,214 @@ class ExecutionPlannerTest {
         assertThat(taskRuns.onlyRun("wait").state()).isEqualTo(TaskRunState.SUCCESS);
     }
 
+    @Test
+    void shouldPlanTheNextAttemptOfTheSameTaskRunWhenARetryableFailureHasAttemptsLeft() {
+        var planner = open(revision(retrying(task("flaky"), 3)));
+        var flaky = planner.start(stepFor(planner, "flaky"));
+
+        planner.record(flaky, retryableFailure("FLAKY", "timed out"));
+
+        var taskRun = taskRuns.onlyRun("flaky");
+        assertThat(taskRun.state()).isEqualTo(TaskRunState.RUNNING);
+        assertThat(taskRun.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode, Attempt::earliestStartAt)
+                .containsExactly(
+                        tuple(1, AttemptState.FAILED, "FLAKY", null),
+                        tuple(2, AttemptState.PENDING, null, NOON.plusMillis(50)));
+    }
+
+    @Test
+    void shouldStartThePlannedAttemptOnlyOnceItsEarliestStartTimeIsReached() {
+        var planner = open(revision(retrying(task("flaky"), 3)));
+        planner.record(planner.start(stepFor(planner, "flaky")), retryableFailure("FLAKY", "timed out"));
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.nextWake()).contains(NOON.plusMillis(50));
+
+        now = NOON.plusMillis(50);
+        var retry = planner.start(stepFor(planner, "flaky"));
+
+        assertThat(retry.taskRun().id()).isEqualTo(taskRuns.onlyRun("flaky").id());
+        assertThat(taskRuns.onlyRun("flaky").attempts())
+                .extracting(Attempt::number, Attempt::state)
+                .containsExactly(tuple(1, AttemptState.FAILED), tuple(2, AttemptState.RUNNING));
+    }
+
+    @Test
+    void shouldKeepTheInputsOutputsAndErrorOfEachAttempt() {
+        var planner = open(revision(retrying(task("flaky"), 2)));
+        planner.record(planner.start(stepFor(planner, "flaky")),
+                new Outcome.Failed("FLAKY", "timed out", Map.of("page", 1), true));
+        now = NOON.plusMillis(50);
+
+        planner.record(planner.start(stepFor(planner, "flaky")),
+                new Outcome.Succeeded(Map.of("rows", 2), Map.of("page", 2)));
+
+        var flaky = taskRuns.onlyRun("flaky");
+        assertThat(flaky.state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(flaky.outputs()).isEqualTo(Map.of("rows", 2));
+        assertThat(flaky.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::inputs, Attempt::outputs, Attempt::errorCode)
+                .containsExactly(
+                        tuple(1, AttemptState.FAILED, Map.of("page", 1), Map.of(), "FLAKY"),
+                        tuple(2, AttemptState.SUCCESS, Map.of("page", 2), Map.of("rows", 2), null));
+    }
+
+    @Test
+    void shouldStartTheDependentsOfARetriedTaskOnlyAfterItsLastAttempt() {
+        var planner = open(revision(retrying(task("flaky"), 2), task("after_flaky")));
+        planner.record(planner.start(stepFor(planner, "flaky")), retryableFailure("FLAKY", "timed out"));
+        now = NOON.plusMillis(50);
+        assertThat(taskIds(planner.ready())).containsExactly("flaky");
+
+        planner.record(planner.start(stepFor(planner, "flaky")), succeeded(Map.of()));
+
+        assertThat(taskIds(planner.ready())).containsExactly("after_flaky");
+    }
+
+    @Test
+    void shouldEndATaskRunForGoodWhenItsFailureIsNotRetryable() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null, retrying(task("broken"), 3)));
+
+        planner.record(planner.start(stepFor(planner, "broken")), failed("BOOM", "it broke"));
+
+        var broken = taskRuns.onlyRun("broken");
+        assertThat(broken.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(broken.attempts()).extracting(Attempt::state).containsExactly(AttemptState.FAILED);
+        assertThat(planner.nextWake()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+    }
+
+    @Test
+    void shouldEndATaskRunForGoodWhenItsLastAttemptFails() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null, retrying(task("flaky"), 2)));
+        planner.record(planner.start(stepFor(planner, "flaky")), retryableFailure("FLAKY", "first"));
+        now = NOON.plusMillis(50);
+
+        planner.record(planner.start(stepFor(planner, "flaky")), retryableFailure("FLAKY", "second"));
+
+        var flaky = taskRuns.onlyRun("flaky");
+        assertThat(flaky.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(flaky.errorMessage()).isEqualTo("second");
+        assertThat(flaky.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorMessage)
+                .containsExactly(
+                        tuple(1, AttemptState.FAILED, "first"),
+                        tuple(2, AttemptState.FAILED, "second"));
+        assertThat(planner.nextWake()).isEmpty();
+    }
+
+    @Test
+    void shouldNotTripFailFastOnAnAttemptThatWillBeRetried() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                retrying(dependingOn(task("flaky")), 2),
+                dependingOn(task("other")),
+                task("after_other")));
+        var flaky = planner.start(stepFor(planner, "flaky"));
+        var other = planner.start(stepFor(planner, "other"));
+
+        planner.record(flaky, retryableFailure("FLAKY", "timed out"));
+        planner.record(other, succeeded(Map.of()));
+
+        assertThat(taskIds(planner.ready())).containsExactly("after_other");
+    }
+
+    @Test
+    void shouldCancelAPlannedAttemptWhenFailFastTrips() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                retrying(dependingOn(task("flaky")), 2),
+                dependingOn(task("broken"))));
+        var flaky = planner.start(stepFor(planner, "flaky"));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(flaky, retryableFailure("FLAKY", "timed out"));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        var cancelled = taskRuns.onlyRun("flaky");
+        assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+        assertThat(cancelled.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
+        assertThat(cancelled.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
+                .containsExactly(tuple(1, AttemptState.FAILED, "FLAKY"));
+        assertThat(planner.nextWake()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+    }
+
+    @Test
+    void shouldEndATaskRunForGoodWhenItsAttemptFailsAfterFailFastTripped() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                retrying(dependingOn(task("flaky")), 2),
+                dependingOn(task("broken"))));
+        var flaky = planner.start(stepFor(planner, "flaky"));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        planner.record(flaky, retryableFailure("FLAKY", "timed out"));
+
+        var ended = taskRuns.onlyRun("flaky");
+        assertThat(ended.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(ended.errorCode()).isEqualTo("FLAKY");
+        assertThat(ended.attempts())
+                .extracting(Attempt::number, Attempt::state)
+                .containsExactly(tuple(1, AttemptState.FAILED));
+        assertThat(planner.nextWake()).isEmpty();
+    }
+
+    @Test
+    void shouldSuspendUntilThePlannedAttemptIsDueWhenNothingElseCanRun() {
+        var planner = open(revision(retrying(task("flaky"), 2), task("after_flaky")));
+
+        planner.record(planner.start(stepFor(planner, "flaky")), retryableFailure("FLAKY", "timed out"));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Suspended(NOON.plusMillis(50)));
+    }
+
+    @Test
+    void shouldWakeAtTheEarliestOfTheWakeTimesAndPlannedAttempts() {
+        var planner = open(revision(
+                dependingOn(task("wait")),
+                retrying(dependingOn(task("flaky")), 2)));
+        var wait = planner.start(stepFor(planner, "wait"));
+        var flaky = planner.start(stepFor(planner, "flaky"));
+
+        planner.record(wait, new Outcome.WaitUntil(NOON.plusSeconds(60)));
+        planner.record(flaky, retryableFailure("FLAKY", "timed out"));
+
+        assertThat(planner.nextWake()).contains(NOON.plusMillis(50));
+    }
+
+    @Test
+    void shouldHoldBackAPlannedAttemptUntilItIsDueWhenTheExecutionResumes() {
+        var revision = revision(retrying(task("flaky"), 2), task("after_flaky"));
+        var execution = execution(revision);
+        var flaky = taskRuns.save(plannedRetry(execution, NOON.plusSeconds(60)));
+
+        var planner = open(revision, execution, List.of(flaky));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.nextWake()).contains(NOON.plusSeconds(60));
+    }
+
+    @Test
+    void shouldStartThePlannedAttemptOfTheSameTaskRunWhenTheExecutionResumes() {
+        var revision = revision(retrying(task("flaky"), 2), task("after_flaky"));
+        var execution = execution(revision);
+        var flaky = taskRuns.save(plannedRetry(execution, NOON));
+
+        var planner = open(revision, execution, List.of(flaky));
+
+        var retry = planner.start(stepFor(planner, "flaky"));
+
+        assertThat(retry.taskRun().id()).isEqualTo(flaky.id());
+        assertThat(retry.taskRun().latestAttemptNumber()).isEqualTo(2);
+    }
+
+    private static TaskRun plannedRetry(Execution execution, Instant earliestStart) {
+        return TaskRun.create(execution.id(), new TaskId("flaky"), NOOP, 1, Map.of())
+                .started().attemptFailed("FLAKY", "timed out").nextAttemptPlanned(earliestStart);
+    }
+
     private static ScheduledStep stepFor(ExecutionPlanner planner, String taskId) {
         return planner.ready().stream()
                 .filter(step -> step.taskDef().id().value().equals(taskId))
@@ -354,7 +566,11 @@ class ExecutionPlannerTest {
     }
 
     private static Outcome failed(String code, String message) {
-        return new Outcome.Failed(code, message, Map.of());
+        return new Outcome.Failed(code, message, Map.of(), false);
+    }
+
+    private static Outcome retryableFailure(String code, String message) {
+        return new Outcome.Failed(code, message, Map.of(), true);
     }
 
     private static List<String> taskIds(List<ScheduledStep> steps) {

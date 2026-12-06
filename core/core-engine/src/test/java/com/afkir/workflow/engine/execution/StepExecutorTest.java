@@ -150,7 +150,7 @@ class StepExecutorTest {
 
         var result = execute(loop, cancellation);
 
-        assertThat(result).isEqualTo(new Outcome.Failed("CANCELLED", "Execution killed", Map.of()));
+        assertThat(result).isEqualTo(new Outcome.Failed("CANCELLED", "Execution killed", Map.of(), false));
         assertThat(repo.all()).filteredOn(taskRun -> !taskRun.isRoot()).isEmpty();
     }
 
@@ -168,7 +168,6 @@ class StepExecutorTest {
         var taskRun = repo.save(TaskRun.create(execution.id(), task.id(), task.type(), 1, Map.of())
                 .started());
         var started = new StartedTaskRun(taskRun, task, contextFor(execution, taskRun.id()));
-        return stepExecutor.execute(started, TaskRunSequence.after(List.of(taskRun)), cancellation)
-                .outcome();
+        return stepExecutor.execute(started, TaskRunSequence.after(List.of(taskRun)), cancellation);
     }
 }

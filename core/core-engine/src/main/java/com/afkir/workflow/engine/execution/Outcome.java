@@ -7,7 +7,7 @@ import java.util.Map;
 
 /**
  * What one {@link StartedTaskRun} ended with, as a worker hands it back to the
- * {@link ExecutionPlanner}. Every Task run the planner starts ends with exactly one Outcome,
+ * {@link ExecutionPlanner}. Every Attempt the planner starts ends with exactly one Outcome,
  * including a worker that threw ({@link Crashed}).
  */
 public sealed interface Outcome {
@@ -21,8 +21,11 @@ public sealed interface Outcome {
         }
     }
 
-    /** The Task reported a failure; retries, if any, were already spent by the worker. */
-    record Failed(String code, String message, Map<String, Object> resolvedInputs)
+    /**
+     * The Task reported a failure. A {@code retryable} one is retried as the Task run's next
+     * Attempt while its Task's retry policy has Attempts left.
+     */
+    record Failed(String code, String message, Map<String, Object> resolvedInputs, boolean retryable)
             implements Outcome {
         public Failed {
             resolvedInputs = resolvedInputs == null ? Map.of() : Map.copyOf(resolvedInputs);

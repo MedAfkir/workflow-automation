@@ -10,6 +10,7 @@ public record AttemptResponse(
         Map<String, Object> outputs,
         String errorMessage,
         String errorCode,
+        Instant earliestStartAt,
         Instant startedAt,
         Instant endedAt) {
 }

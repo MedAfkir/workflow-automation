@@ -123,6 +123,7 @@ public final class ExecutionMapper {
                 a.outputs(),
                 a.errorMessage(),
                 a.errorCode(),
+                a.earliestStartAt(),
                 a.startedAt(),
                 a.endedAt());
     }
