@@ -103,11 +103,11 @@ public record TaskRun(
                 startedAt, Instant.now(), createdAt);
     }
 
-    public TaskRun waiting() {
+    public TaskRun waiting(Map<String, Object> outs) {
         return new TaskRun(id, executionId, taskId, taskType,
                 parentTaskRunId, iteration,
                 sequence, TaskRunState.WAITING, attempt,
-                inputs, outputs, null, null,
+                inputs, outs, null, null,
                 startedAt, Instant.now(), createdAt);
     }
 

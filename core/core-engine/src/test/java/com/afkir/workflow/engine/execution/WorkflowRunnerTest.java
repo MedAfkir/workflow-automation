@@ -56,6 +56,7 @@ class WorkflowRunnerTest {
     private static final String SLOW = "test.SlowSucceedPlugin";
     private static final String FAILING = "test.FailingPlugin";
     private static final String FOR_EACH = "io.workflowplatform.builtin.ForEach";
+    private static final String WAIT = "io.workflowplatform.builtin.Wait";
 
     private final InMemoryTaskRunRepository taskRuns = new InMemoryTaskRunRepository();
     private final InMemoryExecutionRepository executions = new InMemoryExecutionRepository();
@@ -121,18 +122,32 @@ class WorkflowRunnerTest {
     }
 
     @Test
-    void shouldSuspendTheExecutionUntilTheWakeTimeOfAWait() {
+    void shouldStartTheDependentsOfAWaitWhoseWakeTimePassesWhileAnotherTaskRuns() {
+        var execution = run(revision(
+                dependingOn(sleeping("unrelated", 1_500)),
+                dependingOn(waitTask("wait", "PT0.2S")),
+                sleeping("after_wait", 10)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(taskRuns.onlyRun("wait").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("after_wait").startedAt())
+                .isBefore(taskRuns.onlyRun("unrelated").endedAt());
+    }
+
+    @Test
+    void shouldSuspendUntilTheEarliestWakeTimeWhenNothingElseCanRun() {
         var before = Instant.now();
 
         var execution = run(revision(
-                task("wait", "io.workflowplatform.builtin.Wait", Map.of("duration", "PT1H")),
-                sleeping("after_wait", 10)));
+                dependingOn(waitTask("long_wait", "PT1H")),
+                dependingOn(waitTask("short_wait", "PT5S")),
+                sleeping("after_short_wait", 10)));
 
         assertThat(execution.state()).isEqualTo(ExecutionState.CREATED);
         assertThat(execution.waitUntil())
-                .isBetween(before.plus(Duration.ofHours(1)), Instant.now().plus(Duration.ofHours(1)));
-        assertThat(taskRuns.onlyRun("wait").state()).isEqualTo(TaskRunState.WAITING);
-        assertThat(taskRuns.byTaskId("after_wait")).isEmpty();
+                .isBetween(before.plusSeconds(5), Instant.now().plusSeconds(5));
+        assertThat(taskRuns.onlyRun("short_wait").state()).isEqualTo(TaskRunState.WAITING);
+        assertThat(taskRuns.byTaskId("after_short_wait")).isEmpty();
     }
 
     @Test
@@ -218,6 +233,10 @@ class WorkflowRunnerTest {
 
     private static TaskDefinition sleeping(String id, int durationMs) {
         return task(id, SLOW, Map.of("durationMs", durationMs));
+    }
+
+    private static TaskDefinition waitTask(String id, String duration) {
+        return task(id, WAIT, Map.of("duration", duration));
     }
 
     private static TaskDefinition forEach(String id, List<?> values, Map<String, Object> child) {
