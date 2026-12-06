@@ -59,7 +59,7 @@ Start with the narrowest command that covers what you touched, and widen it once
 | The engine: dispatch, leases, the runner | `./gradlew :core:core-engine:test`, then `./gradlew :applications:app-api:test` |
 | Module boundaries, packages, injection | `./gradlew :applications:app-api:test --tests "*ArchitectureTest"` |
 | A migration or the persistence adapters | `./gradlew :applications:app-api:test` (Testcontainers: Docker must be running) |
-| The frontend | `cd frontend && pnpm check`, then `pnpm build` |
+| The frontend | `cd frontend && pnpm check`, then `pnpm test`, then `pnpm build` |
 | The CLI | `cd cli && go vet ./... && go test ./...` |
 | Before pushing | `./gradlew build`, the command CI runs |
 
@@ -84,7 +84,7 @@ A test is worth its upkeep when it can fail for a reason a reviewer would care a
 
 ## Frontend
 
-Read [frontend/README.md](frontend/README.md) before any frontend change: it holds the layout, the import boundaries and the styling rules. pnpm only; `pnpm check` is the CI gate.
+Read [frontend/README.md](frontend/README.md) before any frontend change: it holds the layout, the import boundaries and the styling rules. pnpm only; `pnpm check` and `pnpm test` are the CI gate.
 
 ## Git and pull requests
 

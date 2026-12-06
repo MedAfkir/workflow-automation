@@ -1,4 +1,3 @@
-import dagre from '@dagrejs/dagre';
 import {
   Background,
   BackgroundVariant,
@@ -24,13 +23,12 @@ import {
   useState,
 } from 'react';
 
+import { layoutTasks } from '@/features/workflows';
+
 import { PLUGIN_DND_MIME } from '../lib/dnd';
 import { useEditorStore } from '../store';
 import type { DraftTask } from '../types';
 import { EditorNode, type EditorNodeData } from './EditorNode';
-
-const NODE_WIDTH = 200;
-const NODE_HEIGHT = 56;
 
 const nodeTypes = {
   task: EditorNode,
@@ -252,7 +250,7 @@ function buildGraph(
       }
     }
   }
-  const positions = layout(tasks, edges);
+  const positions = layoutTasks(tasks, edges);
   const nodes: Node<EditorNodeData>[] = tasks.map((t) => {
     const branchCount = Object.values(t.children).reduce((n, kids) => n + kids.length, 0);
 
@@ -278,49 +276,4 @@ function buildGraph(
     nodes,
     edges,
   };
-}
-
-function layout(
-  tasks: DraftTask[],
-  edges: Edge[],
-): Map<
-  string,
-  {
-    x: number;
-    y: number;
-  }
-> {
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({
-    rankdir: 'TB',
-    nodesep: 48,
-    ranksep: 64,
-  });
-  for (const t of tasks) {
-    g.setNode(t.id, {
-      width: NODE_WIDTH,
-      height: NODE_HEIGHT,
-    });
-  }
-  for (const e of edges) {
-    if (g.hasNode(e.source) && g.hasNode(e.target)) g.setEdge(e.source, e.target);
-  }
-  dagre.layout(g);
-  const out = new Map<
-    string,
-    {
-      x: number;
-      y: number;
-    }
-  >();
-  for (const t of tasks) {
-    const n = g.node(t.id);
-    if (n)
-      out.set(t.id, {
-        x: n.x - NODE_WIDTH / 2,
-        y: n.y - NODE_HEIGHT / 2,
-      });
-  }
-  return out;
 }
