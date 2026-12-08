@@ -60,13 +60,18 @@ const EXEC_FILTER_SCHEMA: FilterSchema<ExecutionSummary> = {
 
 export function ExecutionsListPage() {
   const [query, setQuery] = useState('');
+  const [submittedQuery, setSubmittedQuery] = useState('');
+  const submitQuery = (value: string) => {
+    setQuery(value);
+    setSubmittedQuery(value);
+  };
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { data, isLoading, isError, error } = useExecutions({ limit: 50 });
 
   const filtered = useMemo(() => {
-    const match = compileMatcher(query, EXEC_FILTER_SCHEMA);
+    const match = compileMatcher(submittedQuery, EXEC_FILTER_SCHEMA);
     return (data ?? []).filter(match);
-  }, [data, query]);
+  }, [data, submittedQuery]);
 
   useHotkeys({ '/': () => searchInputRef.current?.focus() });
 
@@ -80,6 +85,7 @@ export function ExecutionsListPage() {
       <ExecutionFilters
         query={query}
         onQueryChange={setQuery}
+        onQuerySubmit={submitQuery}
         schema={EXEC_FILTER_SCHEMA}
         items={data ?? []}
         totalCount={data?.length ?? 0}
@@ -101,8 +107,8 @@ export function ExecutionsListPage() {
         <ExecutionsTable
           executions={filtered}
           hasAnyExecutions={(data?.length ?? 0) > 0}
-          isFiltered={query.trim() !== ''}
-          onClearFilters={() => setQuery('')}
+          isFiltered={submittedQuery.trim() !== ''}
+          onClearFilters={() => submitQuery('')}
         />
       )}
     </div>

@@ -20,9 +20,12 @@ import {
   type Suggestion,
 } from './filterQuery';
 
+const NO_SUGGESTION = -1;
+
 interface FilterInputProps<T> {
   value: string;
   onChange: (value: string) => void;
+  onSubmit?: (value: string) => void;
   schema: FilterSchema<T>;
   items: T[];
   placeholder?: string;
@@ -34,6 +37,7 @@ interface FilterInputProps<T> {
 export function FilterInput<T>({
   value,
   onChange,
+  onSubmit,
   schema,
   items,
   placeholder,
@@ -46,7 +50,7 @@ export function FilterInput<T>({
   const pendingCaret = useRef<number | null>(null);
   const listId = useId();
   const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(NO_SUGGESTION);
   const [caret, setCaret] = useState(0);
   const knownKeys = useMemo(() => new Set(schema.fields.map((f) => f.key)), [schema]);
   const active = useMemo(() => activeTokenAt(value, caret, knownKeys), [value, caret, knownKeys]);
@@ -55,6 +59,7 @@ export function FilterInput<T>({
     [active, schema, items],
   );
   const showDropdown = open && suggestions.length > 0;
+  const highlighted = showDropdown ? suggestions[activeIndex] : undefined;
   const headerField =
     active.mode === 'value' ? schema.fields.find((f) => f.key === active.key) : undefined;
   const setRefs = (el: HTMLInputElement | null) => {
@@ -78,44 +83,61 @@ export function FilterInput<T>({
     const el = innerRef.current;
     if (el) setCaret(el.selectionStart ?? el.value.length);
   };
+  const close = () => {
+    setOpen(false);
+    setActiveIndex(NO_SUGGESTION);
+  };
   const accept = (s: Suggestion) => {
     const next = applySuggestion(value, active, s);
     pendingCaret.current = next.caret;
     setCaret(next.caret);
-    setActiveIndex(0);
+    setActiveIndex(NO_SUGGESTION);
     setOpen(s.kind === 'key');
     onChange(next.text);
   };
+  const clear = () => {
+    onChange('');
+    onSubmit?.('');
+  };
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (showDropdown) {
-      switch (e.key) {
-        case 'ArrowDown':
-          e.preventDefault();
-          setActiveIndex((i) => (i + 1) % suggestions.length);
-          return;
-        case 'ArrowUp':
-          e.preventDefault();
-          setActiveIndex((i) => (i - 1 + suggestions.length) % suggestions.length);
-          return;
-        case 'Enter':
-        case 'Tab':
-          e.preventDefault();
-          accept(suggestions[activeIndex] ?? suggestions[0]);
-          return;
-        case 'Escape':
-          e.preventDefault();
-          e.stopPropagation();
-          setOpen(false);
-          return;
-        default:
-          return;
-      }
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      if (value) onChange('');
-      innerRef.current?.blur();
+    switch (e.key) {
+      case 'ArrowDown':
+        if (suggestions.length === 0) return;
+        e.preventDefault();
+        setOpen(true);
+        setActiveIndex((i) => (i + 1) % suggestions.length);
+        return;
+      case 'ArrowUp':
+        if (!showDropdown) return;
+        e.preventDefault();
+        setActiveIndex((i) => (i <= 0 ? suggestions.length : i) - 1);
+        return;
+      case 'Tab':
+        if (!showDropdown) return;
+        e.preventDefault();
+        accept(highlighted ?? suggestions[0]);
+        return;
+      case 'Enter':
+        e.preventDefault();
+        if (highlighted) {
+          accept(highlighted);
+        } else {
+          close();
+          onSubmit?.(value);
+        }
+        return;
+      case 'Escape':
+        e.preventDefault();
+        e.stopPropagation();
+        if (showDropdown) {
+          close();
+        } else {
+          clear();
+          innerRef.current?.blur();
+        }
+        return;
+      default:
+        return;
     }
   };
 
@@ -150,7 +172,7 @@ export function FilterInput<T>({
           aria-expanded={showDropdown}
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={showDropdown ? `${listId}-opt-${activeIndex}` : undefined}
+          aria-activedescendant={highlighted ? `${listId}-opt-${activeIndex}` : undefined}
           aria-label={ariaLabel}
           spellCheck={false}
           autoCorrect="off"
@@ -160,16 +182,13 @@ export function FilterInput<T>({
           onChange={(e) => {
             onChange(e.target.value);
             setCaret(e.target.selectionStart ?? e.target.value.length);
-            setActiveIndex(0);
+            setActiveIndex(NO_SUGGESTION);
             setOpen(true);
           }}
           onKeyDown={onKeyDown}
           onSelect={syncCaret}
-          onFocus={() => {
-            syncCaret();
-            setOpen(true);
-          }}
-          onBlur={() => setOpen(false)}
+          onFocus={syncCaret}
+          onBlur={close}
           onScroll={() => {
             const el = innerRef.current;
             if (el && backdropRef.current) {
@@ -187,7 +206,7 @@ export function FilterInput<T>({
           <button
             type="button"
             onClick={() => {
-              onChange('');
+              clear();
               innerRef.current?.focus();
             }}
             aria-label="Clear filter"
@@ -224,11 +243,10 @@ export function FilterInput<T>({
               role="option"
               aria-selected={i === activeIndex}
               onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setActiveIndex(i)}
               onClick={() => accept(s)}
               className={cn(
                 'flex cursor-pointer items-baseline justify-between gap-3 px-2.5 py-1',
-                'font-mono text-sm',
+                'font-mono text-sm hover:bg-cmd-hover hover:text-cmd-fg',
                 i === activeIndex ? 'bg-cmd-hover text-cmd-fg' : 'text-cmd-fg-dim',
               )}
             >

@@ -1,9 +1,12 @@
-import { waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
 import { expect, test } from 'vitest';
 
 import { anExecution, listedExecutionIds } from '@/features/executions/testing';
 import { fakeApi } from '@/test/fakeApi';
 import { renderApp } from '@/test/renderApp';
+
+const EVERY_EXECUTION = ['exec-greet', 'exec-green', 'exec-sync'];
 
 test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
   const api = fakeApi();
@@ -19,3 +22,101 @@ test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
     expect(listedExecutionIds()).toEqual(['exec-newest', 'exec-middle', 'exec-oldest']),
   );
 });
+
+test('shouldKeepTheRowsWhileTypingAndApplyTheFilterOnEnter', async () => {
+  const { user, field } = await renderGreetGreenAndSync();
+
+  await user.type(field, 'sync');
+  expect(listedExecutionIds()).toEqual(EVERY_EXECUTION);
+
+  await user.keyboard('{Enter}');
+  expect(listedExecutionIds()).toEqual(['exec-sync']);
+});
+
+test('shouldSubmitWithoutTakingASuggestionWhenEnterIsPressedWhileSuggestionsAreShown', async () => {
+  const { user, field } = await renderGreetGreenAndSync();
+
+  await user.type(field, 'workflow:gre');
+  expect(screen.queryAllByRole('option').map((option) => option.textContent)).toEqual([
+    'green',
+    'greet',
+  ]);
+  await user.keyboard('{Enter}');
+
+  expect(field).toHaveProperty('value', 'workflow:gre');
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(listedExecutionIds()).toEqual(['exec-greet', 'exec-green']);
+});
+
+test('shouldSubmitWithoutTakingTheSuggestionUnderThePointerWhenEnterIsPressed', async () => {
+  const { user, field } = await renderGreetGreenAndSync();
+
+  await user.type(field, 'workflow:gre');
+  await user.hover(screen.getByRole('option', { name: 'greet' }));
+  await user.keyboard('{Enter}');
+
+  expect(field).toHaveProperty('value', 'workflow:gre');
+});
+
+test.each([
+  ['Click', (user: UserEvent) => user.click(screen.getByRole('option', { name: 'green' }))],
+  ['Tab', (user: UserEvent) => user.keyboard('{Tab}')],
+  ['TheDownArrowThenEnter', (user: UserEvent) => user.keyboard('{ArrowDown}{Enter}')],
+])('shouldTakeASuggestionWithoutApplyingItWhenPickedWith%s', async (_, pick) => {
+  const { user, field } = await renderGreetGreenAndSync();
+
+  await user.type(field, 'workflow:gre');
+  await pick(user);
+
+  expect(field).toHaveProperty('value', 'workflow:green ');
+  expect(listedExecutionIds()).toEqual(EVERY_EXECUTION);
+});
+
+test.each([
+  [
+    'TheClearButton',
+    (user: UserEvent) => user.click(screen.getByRole('button', { name: 'Clear filter' })),
+  ],
+  ['Escape', (user: UserEvent) => user.keyboard('{Escape}')],
+])('shouldShowEveryExecutionAgainWhenTheFilterIsClearedWith%s', async (_, clear) => {
+  const { user, field } = await renderGreetGreenAndSync();
+  await user.type(field, 'sync{Enter}');
+  expect(listedExecutionIds()).toEqual(['exec-sync']);
+
+  await clear(user);
+
+  expect(field).toHaveProperty('value', '');
+  expect(listedExecutionIds()).toEqual(EVERY_EXECUTION);
+});
+
+test('shouldOpenTheSuggestionsOnTheDownArrowRatherThanOnFocus', async () => {
+  const { user, field } = await renderGreetGreenAndSync();
+
+  await user.click(field);
+  expect(screen.queryByRole('listbox')).toBeNull();
+
+  await user.keyboard('{ArrowDown}');
+  expect(screen.queryByRole('listbox')).not.toBeNull();
+});
+
+test('shouldApplyAStatusButtonAtOnceKeepingTheRestOfTheField', async () => {
+  const { user, field } = await renderGreetGreenAndSync();
+
+  await user.type(field, 'workflow:gre');
+  await user.click(screen.getByRole('button', { name: 'Failed' }));
+
+  expect(field).toHaveProperty('value', 'workflow:gre state:FAILED');
+  expect(listedExecutionIds()).toEqual(['exec-greet']);
+});
+
+async function renderGreetGreenAndSync() {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => [
+    anExecution({ id: 'exec-greet', workflowKey: 'greet', state: 'FAILED' }),
+    anExecution({ id: 'exec-green', workflowKey: 'green', state: 'SUCCESS' }),
+    anExecution({ id: 'exec-sync', workflowKey: 'sync', state: 'FAILED' }),
+  ]);
+  const view = renderApp('/executions');
+  await waitFor(() => expect(listedExecutionIds()).toEqual(EVERY_EXECUTION));
+  return { ...view, field: screen.getByRole('combobox', { name: 'Filter executions' }) };
+}

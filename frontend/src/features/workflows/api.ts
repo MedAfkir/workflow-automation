@@ -10,7 +10,7 @@ import type {
   WorkflowTask,
 } from './types';
 
-interface WorkflowSummaryWire {
+export interface WorkflowSummaryWire {
   id: string;
   namespace: string;
   key: string;
