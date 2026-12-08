@@ -12,13 +12,16 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -28,8 +31,10 @@ import java.util.stream.Stream;
  * in {@link #ready} once its wake time has been reached. In {@link #open} it ends the Attempt
  * of a Task run that a stopped worker left RUNNING. When an Attempt fails and the Task's retry
  * policy allows another, it plans the next Attempt of the same Task run, which {@link #ready}
- * offers again once its earliest start time has been reached. It reads the time from the
- * given {@link InstantSource} only.
+ * offers again once its earliest start time has been reached. A failure counts unless its Task
+ * allows failure: one that counts saves every Task downstream of it, transitively, as SKIPPED,
+ * while one that does not count lets its dependents run and does not fail the Execution. It
+ * reads the time from the given {@link InstantSource} only.
  *
  * <p>Not thread-safe: one instance serves one call to the runner and is confined to the
  * runner thread. Call {@link #open} once before anything else. Workers only ever see the
@@ -71,16 +76,15 @@ public final class ExecutionPlanner {
     /**
      * Builds the DAG of the revision's Tasks and takes up, for each Task, the latest root Task
      * run already saved for the Execution. A SUCCESS, FAILED or SKIPPED Task run is final and
-     * never runs again:
-     * a SUCCESS one's outputs feed its dependents, and a FAILED one counts as when it failed, so
-     * under FAIL_FAST it stops anything new from starting unless its Task allows failure. A
-     * Waiting one keeps holding back its dependents until the wake time in its outputs
-     * ({@code until}), and {@link #ready()} saves it as SUCCESS once that time has been reached;
-     * without {@code until} it is due at once. A RUNNING one whose next Attempt is planned
-     * starts that Attempt once its earliest start time is reached. Any other RUNNING one was
-     * left by a worker that stopped: its Attempt is saved as FAILED with code
-     * {@code WORKER_LOST}, a retryable failure, so the Task's retry policy applies as in
-     * {@link #record}. Child task runs and PENDING Task runs are ignored.
+     * never runs again: a SUCCESS one's outputs feed its dependents, and a FAILED one has the
+     * consequences it had when it failed, as in {@link #record}, except that a Task downstream of
+     * it that already has a Task run keeps it. A Waiting one keeps holding back its dependents
+     * until the wake time in its outputs ({@code until}), and {@link #ready()} saves it as
+     * SUCCESS once that time has been reached; without {@code until} it is due at once. A
+     * RUNNING one whose next Attempt is planned starts that Attempt once its earliest start time
+     * is reached. Any other RUNNING one was left by a worker that stopped: its Attempt is saved
+     * as FAILED with code {@code WORKER_LOST}, a retryable failure, so the Task's retry policy
+     * applies as in {@link #record}. Child task runs and PENDING Task runs are ignored.
      */
     public void open(Execution execution, WorkflowRevision revision, List<TaskRun> rows) {
         this.execution = execution;
@@ -123,7 +127,8 @@ public final class ExecutionPlanner {
     /**
      * The Tasks that may start now, in declared order: not started yet, or with a planned
      * Attempt whose earliest start time has been reached, and with every Task they depend on
-     * SUCCESS. Empty once FAIL_FAST tripped: nothing new starts after it.
+     * SUCCESS, or FAILED if that Task allows failure. Empty once FAIL_FAST tripped: nothing new
+     * starts after it.
      *
      * <p>Not a pure read: it first saves as SUCCESS, with the same outputs, every Waiting Task
      * run whose wake time has been reached, so that its dependents may start.
@@ -136,8 +141,7 @@ public final class ExecutionPlanner {
         var now = clock.instant();
         return tasks.stream()
                 .filter(task -> states.get(task.id()) == State.PENDING)
-                .filter(task -> dependencies.get(task.id()).stream()
-                        .allMatch(dependency -> states.get(dependency) == State.SUCCEEDED))
+                .filter(task -> dependencies.get(task.id()).stream().allMatch(this::isSettledForDependents))
                 .filter(task -> !plannedAttempts.containsKey(task.id())
                         || !plannedAttempts.get(task.id()).earliestStart().isAfter(now))
                 .map(ScheduledStep::root)
@@ -154,7 +158,7 @@ public final class ExecutionPlanner {
         var planned = plannedAttempts.remove(task.id());
         var taskRun = taskRuns.save(planned != null
                 ? planned.taskRun().started()
-                : TaskRun.create(execution.id(), task.id(), task.type(), sequence.next(), Map.of()).started());
+                : newTaskRun(task).started());
         states.put(task.id(), State.RUNNING);
         return new StartedTaskRun(taskRun, task, contextFor(taskRun, step));
     }
@@ -164,8 +168,9 @@ public final class ExecutionPlanner {
      * carries, and applies its consequences. A retryable failure with Attempts left under the
      * Task's retry policy plans the next Attempt, held back until its earliest start time,
      * unless FAIL_FAST already tripped. Any other failure ends the Task run; if its Task does
-     * not allow failure, it trips FAIL_FAST under that error handling, which cancels every
-     * planned Attempt. A Wait holds back the Tasks that depend on it until its wake time.
+     * not allow failure, it saves every Task downstream of it as SKIPPED and trips FAIL_FAST
+     * under that error handling, which cancels every planned Attempt. A Wait holds back the
+     * Tasks that depend on it until its wake time.
      */
     public void record(StartedTaskRun started, Outcome outcome) {
         var task = started.task();
@@ -179,14 +184,53 @@ public final class ExecutionPlanner {
         }
     }
 
+    private static boolean failureCounts(TaskDefinition task) {
+        return !task.allowFailure();
+    }
+
+    private boolean isSettledForDependents(TaskId taskId) {
+        return switch (states.get(taskId)) {
+            case SUCCEEDED -> true;
+            case FAILED -> !failureCounts(taskOf(taskId));
+            case PENDING, RUNNING, SKIPPED, WAITING -> false;
+        };
+    }
+
     private void fail(TaskDefinition task, TaskRun failed) {
         states.put(task.id(), State.FAILED);
-        if (revision.definition().errorHandling() == ErrorHandling.FAIL_FAST
-                && !task.allowFailure()
-                && failFastReason == null) {
+        if (!failureCounts(task)) {
+            return;
+        }
+        skipDownstreamOf(task.id());
+        if (revision.definition().errorHandling() == ErrorHandling.FAIL_FAST && failFastReason == null) {
             failFastReason = "Task " + task.id().value() + " failed: " + failed.errorMessage();
             cancelPlannedAttempts();
         }
+    }
+
+    private void skipDownstreamOf(TaskId failed) {
+        var downstream = downstreamOf(failed);
+        for (var task : tasks) {
+            // A Task saved SKIPPED before the Execution resumed keeps its Task run.
+            if (downstream.contains(task.id()) && states.get(task.id()) == State.PENDING) {
+                taskRuns.save(newTaskRun(task).skipped());
+                states.put(task.id(), State.SKIPPED);
+            }
+        }
+    }
+
+    private Set<TaskId> downstreamOf(TaskId taskId) {
+        var downstream = new HashSet<TaskId>();
+        var toVisit = new ArrayDeque<>(List.of(taskId));
+        while (!toVisit.isEmpty()) {
+            var visited = toVisit.poll();
+            for (var task : tasks) {
+                if (dependencies.get(task.id()).contains(visited) && downstream.add(task.id())) {
+                    toVisit.add(task.id());
+                }
+            }
+        }
+        return downstream;
     }
 
     private void closeAsWorkerLost(TaskRun leftRunning) {
@@ -224,8 +268,8 @@ public final class ExecutionPlanner {
         for (var planned : plannedAttempts.values()) {
             log.info("Task {} Attempt {} cancelled: {}", planned.taskRun().taskId().value(),
                     planned.taskRun().latestAttemptNumber(), failFastReason);
-            taskRuns.save(planned.taskRun().cancelled("Cancelled: " + failFastReason));
-            states.put(planned.taskRun().taskId(), State.FAILED);
+            var cancelled = taskRuns.save(planned.taskRun().cancelled("Cancelled: " + failFastReason));
+            fail(taskOf(cancelled.taskId()), cancelled);
         }
         plannedAttempts.clear();
     }
@@ -245,7 +289,7 @@ public final class ExecutionPlanner {
     /**
      * How the Execution ends. Valid only when nothing is in flight and {@link #ready()} is
      * empty. In order: Failed if FAIL_FAST tripped; Suspended until {@link #nextWake()} if a
-     * Task run is Waiting or has a planned Attempt; Failed if any Task run failed; Succeeded
+     * Task run is Waiting or has a planned Attempt; Failed if any failure counts; Succeeded
      * otherwise.
      */
     public Verdict verdict() {
@@ -256,7 +300,7 @@ public final class ExecutionPlanner {
         if (earliestWake.isPresent()) {
             return new Verdict.Suspended(earliestWake.get());
         }
-        if (states.containsValue(State.FAILED)) {
+        if (tasks.stream().anyMatch(task -> states.get(task.id()) == State.FAILED && failureCounts(task))) {
             return new Verdict.Failed("One or more tasks failed");
         }
         return new Verdict.Succeeded(outputs);
@@ -287,6 +331,10 @@ public final class ExecutionPlanner {
     // the latest wake time, so it is due when the Execution resumes.
     private static Instant wakeTimeOf(TaskRun row) {
         return row.outputs().get("until") instanceof String until ? Instant.parse(until) : Instant.EPOCH;
+    }
+
+    private TaskRun newTaskRun(TaskDefinition task) {
+        return TaskRun.create(execution.id(), task.id(), task.type(), sequence.next(), Map.of());
     }
 
     private TaskDefinition taskOf(TaskId taskId) {

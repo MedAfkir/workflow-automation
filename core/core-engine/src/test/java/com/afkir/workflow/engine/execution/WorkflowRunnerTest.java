@@ -269,7 +269,7 @@ class WorkflowRunnerTest {
         assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.FAILED);
         assertThat(childRuns()).extracting(TaskRun::state)
                 .containsExactly(TaskRunState.SUCCESS, TaskRunState.FAILED);
-        assertThat(taskRuns.byTaskId("after_loop")).isEmpty();
+        assertThat(taskRuns.onlyRun("after_loop").state()).isEqualTo(TaskRunState.SKIPPED);
     }
 
     private Execution run(WorkflowRevision revision) {
