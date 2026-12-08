@@ -6,6 +6,7 @@ import com.afkir.workflow.app.execution.dto.ExecutionResponse;
 import com.afkir.workflow.app.execution.dto.ExecutionSummaryResponse;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.ExecutionId;
+import com.afkir.workflow.domain.execution.ExecutionSearch;
 import com.afkir.workflow.domain.execution.ExecutionState;
 import com.afkir.workflow.domain.workflow.WorkflowId;
 import jakarta.validation.Valid;
@@ -20,9 +21,13 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/executions")
@@ -40,18 +45,44 @@ public class ExecutionController {
 
     @GetMapping
     public List<ExecutionSummaryResponse> list(
-            @RequestParam(value = "limit", required = false) Integer limit,
-            @RequestParam(value = "state", required = false) String state) {
+            @RequestParam(value = "state", required = false) List<String> states,
+            @RequestParam(value = "workflow", required = false) String workflow,
+            @RequestParam(value = "namespace", required = false) String namespace,
+            @RequestParam(value = "trigger", required = false) String trigger,
+            @RequestParam(value = "execution", required = false) String execution,
+            @RequestParam(value = "search", required = false) String search,
+            @RequestParam(value = "limit", required = false) Integer limit) {
         int effective = Math.min(
                 limit == null || limit < 1 ? LIST_DEFAULT_LIMIT : limit,
                 LIST_MAX_LIMIT);
-        ExecutionState filter = state == null || state.isBlank()
-                ? null
-                : ExecutionState.valueOf(state.toUpperCase());
+        var criteria = new ExecutionSearch(
+                parseStates(states), workflow, namespace, trigger, execution, search, effective);
 
-        return service.findRecent(effective, filter).stream()
+        return service.search(criteria).stream()
                 .map(c -> ExecutionMapper.toSummary(c.execution(), c.workflow(), c.revision()))
                 .toList();
+    }
+
+    // A repeated parameter can itself hold comma-separated states: state=FAILED,KILLED&state=RUNNING.
+    private static Set<ExecutionState> parseStates(List<String> values) {
+        if (values == null) {
+            return Set.of();
+        }
+        return values.stream()
+                .flatMap(value -> Arrays.stream(value.split(",")))
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .map(ExecutionController::parseState)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static ExecutionState parseState(String value) {
+        try {
+            return ExecutionState.valueOf(value.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Unknown state '" + value + "', expected one of "
+                    + Arrays.toString(ExecutionState.values()));
+        }
     }
 
     @PostMapping
