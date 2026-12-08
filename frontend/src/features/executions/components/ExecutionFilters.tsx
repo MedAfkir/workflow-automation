@@ -20,6 +20,7 @@ const STATE_CHIPS: ChipOption<StateChip>[] = [
 interface ExecutionFiltersProps {
   query: string;
   onQueryChange: (value: string) => void;
+  onQuerySubmit: (value: string) => void;
   schema: FilterSchema<ExecutionSummary>;
   items: ExecutionSummary[];
   totalCount: number;
@@ -30,6 +31,7 @@ interface ExecutionFiltersProps {
 export function ExecutionFilters({
   query,
   onQueryChange,
+  onQuerySubmit,
   schema,
   items,
   totalCount,
@@ -42,7 +44,7 @@ export function ExecutionFilters({
       ? states.length === 0
       : states.length === 1 && states[0].toUpperCase() === value;
   const selectState = (value: StateChip) =>
-    onQueryChange(setSingleValue(query, 'state', value === 'ALL' ? null : value));
+    onQuerySubmit(setSingleValue(query, 'state', value === 'ALL' ? null : value));
 
   return (
     <Toolbar>
@@ -52,6 +54,7 @@ export function ExecutionFilters({
         className="w-96"
         value={query}
         onChange={onQueryChange}
+        onSubmit={onQuerySubmit}
         schema={schema}
         items={items}
         inputRef={searchInputRef}
