@@ -15,7 +15,7 @@ export function EmptyState({ icon: Icon, title, description, children }: EmptySt
     <div className="flex flex-1 items-center justify-center bg-cmd-surface p-12">
       <div className="max-w-sm text-center">
         <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-md border border-cmd-line bg-cmd-raised">
-          <Icon className="h-4 w-4 text-cmd-accent" aria-hidden />
+          <Icon className="h-4 w-4 text-cmd-fg-mute" aria-hidden />
         </div>
         <div className="font-mono text-base text-cmd-fg">{title}</div>
         {description && (

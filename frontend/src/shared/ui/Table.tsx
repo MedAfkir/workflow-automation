@@ -12,7 +12,7 @@ export function TableHeader({ grid, columns }: TableHeaderProps) {
     <div
       className={cn(
         'sticky top-0 z-10 grid items-center gap-4 border-b border-cmd-line-strong bg-cmd-raised px-6 py-2',
-        'font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute',
+        'font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute',
         grid,
       )}
     >
