@@ -534,6 +534,140 @@ class ExecutionPlannerTest {
         assertThat(retry.taskRun().latestAttemptNumber()).isEqualTo(2);
     }
 
+    @Test
+    void shouldNotRerunAFailedTaskWhenTheExecutionResumes() {
+        var revision = revision(ErrorHandling.CONTINUE, null,
+                dependingOn(task("broken")),
+                task("after_broken"),
+                dependingOn(task("other")));
+        var execution = execution(revision);
+        var broken = taskRuns.save(startedRun(execution, "broken", 1).failed("BOOM", "it broke"));
+        var other = taskRuns.save(startedRun(execution, "other", 2).succeeded(Map.of()));
+
+        var planner = open(revision, execution, List.of(broken, other));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(taskRuns.onlyRun("broken")).isEqualTo(broken);
+    }
+
+    @Test
+    void shouldStartNothingNewWhenTheExecutionResumesAfterATaskFailedUnderFailFast() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("broken")),
+                dependingOn(task("other")));
+        var execution = execution(revision);
+        var broken = taskRuns.save(startedRun(execution, "broken", 1).failed("BOOM", "it broke"));
+
+        var planner = open(revision, execution, List.of(broken));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+    }
+
+    @Test
+    void shouldTakeUpOnlyTheLatestTaskRunOfATaskWhenTheExecutionResumes() {
+        var revision = revision(task("flaky"), task("after_flaky"));
+        var execution = execution(revision);
+        var earlier = taskRuns.save(startedRun(execution, "flaky", 1).failed("FLAKY", "timed out"));
+        var latest = taskRuns.save(startedRun(execution, "flaky", 2).succeeded(Map.of("n", 1)));
+
+        var planner = open(revision, execution, List.of(earlier, latest));
+
+        assertThat(taskIds(planner.ready())).containsExactly("after_flaky");
+    }
+
+    @Test
+    void shouldNotRerunASkippedTaskWhenTheExecutionResumes() {
+        var revision = revision(
+                dependingOn(task("skipped")),
+                task("after_skipped"),
+                dependingOn(task("other")));
+        var execution = execution(revision);
+        var skipped = taskRuns.save(skippedRun(execution, "skipped", 1));
+
+        var planner = open(revision, execution, List.of(skipped));
+
+        assertThat(taskIds(planner.ready())).containsExactly("other");
+        assertThat(taskRuns.onlyRun("skipped")).isEqualTo(skipped);
+    }
+
+    @Test
+    void shouldCloseATaskRunLeftRunningByAStoppedWorkerAsWorkerLost() {
+        var revision = revision(ErrorHandling.CONTINUE, null, task("lost"), task("after_lost"));
+        var execution = execution(revision);
+        var lost = taskRuns.save(startedRun(execution, "lost", 1));
+
+        var planner = open(revision, execution, List.of(lost));
+
+        var closed = taskRuns.onlyRun("lost");
+        assertThat(closed.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(closed.errorCode()).isEqualTo("WORKER_LOST");
+        assertThat(closed.errorMessage()).isEqualTo("Task run was running on a worker that stopped");
+        assertThat(closed.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
+                .containsExactly(tuple(1, AttemptState.FAILED, "WORKER_LOST"));
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.nextWake()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+    }
+
+    @Test
+    void shouldRetryATaskRunLeftRunningByAStoppedWorkerAsItsNextAttempt() {
+        var revision = revision(retrying(task("lost"), 2), task("after_lost"));
+        var execution = execution(revision);
+        var lost = taskRuns.save(startedRun(execution, "lost", 1));
+
+        var planner = open(revision, execution, List.of(lost));
+
+        var planned = taskRuns.onlyRun("lost");
+        assertThat(planned.state()).isEqualTo(TaskRunState.RUNNING);
+        assertThat(planned.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode, Attempt::earliestStartAt)
+                .containsExactly(
+                        tuple(1, AttemptState.FAILED, "WORKER_LOST", null),
+                        tuple(2, AttemptState.PENDING, null, NOON.plusMillis(50)));
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.nextWake()).contains(NOON.plusMillis(50));
+    }
+
+    @Test
+    void shouldEndATaskRunForGoodWhenItsLastAttemptWasLeftRunningByAStoppedWorker() {
+        var revision = revision(ErrorHandling.CONTINUE, null, retrying(task("flaky"), 2));
+        var execution = execution(revision);
+        var flaky = taskRuns.save(plannedRetry(execution, NOON).started());
+
+        var planner = open(revision, execution, List.of(flaky));
+
+        var ended = taskRuns.onlyRun("flaky");
+        assertThat(ended.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(ended.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
+                .containsExactly(
+                        tuple(1, AttemptState.FAILED, "FLAKY"),
+                        tuple(2, AttemptState.FAILED, "WORKER_LOST"));
+        assertThat(planner.nextWake()).isEmpty();
+    }
+
+    @Test
+    void shouldCancelPlannedAttemptsWhenATaskRunLeftRunningByAStoppedWorkerTripsFailFast() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("lost")),
+                retrying(dependingOn(task("flaky")), 2));
+        var execution = execution(revision);
+        var lost = taskRuns.save(startedRun(execution, "lost", 1));
+        var flaky = taskRuns.save(startedRun(execution, "flaky", 2)
+                .attemptFailed("FLAKY", "timed out").nextAttemptPlanned(NOON.plusSeconds(60)));
+
+        var planner = open(revision, execution, List.of(lost, flaky));
+
+        assertThat(taskRuns.onlyRun("flaky").errorCode()).isEqualTo("CANCELLED");
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.nextWake()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(
+                new Verdict.Failed("Task lost failed: Task run was running on a worker that stopped"));
+    }
+
     private static TaskRun plannedRetry(Execution execution, Instant earliestStart) {
         return TaskRun.create(execution.id(), new TaskId("flaky"), NOOP, 1, Map.of())
                 .started().attemptFailed("FLAKY", "timed out").nextAttemptPlanned(earliestStart);
@@ -547,8 +681,18 @@ class ExecutionPlannerTest {
     }
 
     private static TaskRun waitingRun(Execution execution, String taskId, int sequence, String until) {
-        return TaskRun.create(execution.id(), new TaskId(taskId), NOOP, sequence, Map.of())
-                .started().waiting(Map.of("until", until));
+        return startedRun(execution, taskId, sequence).waiting(Map.of("until", until));
+    }
+
+    private static TaskRun startedRun(Execution execution, String taskId, int sequence) {
+        return TaskRun.create(execution.id(), new TaskId(taskId), NOOP, sequence, Map.of()).started();
+    }
+
+    private static TaskRun skippedRun(Execution execution, String taskId, int sequence) {
+        var created = TaskRun.create(execution.id(), new TaskId(taskId), NOOP, sequence, Map.of());
+        return new TaskRun(created.id(), created.executionId(), created.taskId(), created.taskType(),
+                null, null, sequence, TaskRunState.SKIPPED, Map.of(), Map.of(), null, null,
+                null, null, created.createdAt(), List.of());
     }
 
     private ExecutionPlanner open(WorkflowRevision revision) {

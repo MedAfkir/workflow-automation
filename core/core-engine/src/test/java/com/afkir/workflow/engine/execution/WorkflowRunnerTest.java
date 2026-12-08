@@ -49,6 +49,7 @@ import static com.afkir.workflow.engine.execution.WorkflowFixtures.revision;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.task;
 import static java.util.function.Predicate.not;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
@@ -201,6 +202,28 @@ class WorkflowRunnerTest {
                 .containsExactly(
                         tuple(1, AttemptState.FAILED, "FLAKY"),
                         tuple(2, AttemptState.FAILED, "UNEXPECTED_ERROR"));
+    }
+
+    @Test
+    void shouldRunEachTaskOncePlusItsRetriesWhenAnExecutionRunsAgainAfterItsWorkerStopped() throws InterruptedException {
+        var revision = revision(sleeping("first", 10), retrying(sleeping("lost", 10), 2), sleeping("after_lost", 10));
+        workflows.revisions.put(revision.id(), revision);
+        var execution = executions.save(execution(revision));
+        taskRuns.stopWorkerOnEnding("lost");
+
+        assertThatThrownBy(() -> runner.run(execution.id(), LEASE))
+                .isInstanceOf(InMemoryTaskRunRepository.WorkerStopped.class);
+        assertThat(taskRuns.onlyRun("lost").state()).isEqualTo(TaskRunState.RUNNING);
+
+        var resumed = resumeWhenDue(runner.run(execution.id(), LEASE));
+
+        assertThat(resumed.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(slow.runsByTask()).isEqualTo(Map.of("first", 1, "lost", 2, "after_lost", 1));
+        assertThat(taskRuns.onlyRun("lost").attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
+                .containsExactly(
+                        tuple(1, AttemptState.FAILED, "WORKER_LOST"),
+                        tuple(2, AttemptState.SUCCESS, null));
     }
 
     @Test

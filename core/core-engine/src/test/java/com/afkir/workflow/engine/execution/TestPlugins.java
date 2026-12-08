@@ -7,6 +7,8 @@ import com.afkir.workflow.plugin.runtime.RunContext;
 import com.afkir.workflow.plugin.task.RunnableTask;
 import com.afkir.workflow.plugin.task.TaskOutput;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class TestPlugins {
@@ -33,15 +35,18 @@ final class TestPlugins {
         private final AtomicInteger active = new AtomicInteger();
         private final AtomicInteger peak = new AtomicInteger();
         private final AtomicInteger total = new AtomicInteger();
+        private final Map<String, Integer> runsByTask = new ConcurrentHashMap<>();
 
         public record Input(int durationMs) {}
         public record Out(int durationMs) implements TaskOutput {}
 
         int peakActive() { return peak.get(); }
         int totalRuns() { return total.get(); }
+        Map<String, Integer> runsByTask() { return Map.copyOf(runsByTask); }
 
         @Override
         public Out run(RunContext<Input> ctx) throws InterruptedException {
+            runsByTask.merge(ctx.execution().taskId(), 1, Integer::sum);
             int now = active.incrementAndGet();
             peak.updateAndGet(p -> Math.max(p, now));
             try {
