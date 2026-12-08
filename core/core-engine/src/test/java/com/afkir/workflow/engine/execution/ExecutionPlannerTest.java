@@ -112,7 +112,6 @@ class ExecutionPlannerTest {
         assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
         assertThat(taskRuns.onlyRun("broken").state()).isEqualTo(TaskRunState.FAILED);
         assertThat(taskRuns.onlyRun("broken").errorCode()).isEqualTo("BOOM");
-        assertThat(taskRuns.byTaskId("after_slow")).isEmpty();
     }
 
     @Test
@@ -126,6 +125,26 @@ class ExecutionPlannerTest {
 
         assertThat(taskRuns.onlyRun("after_broken").state()).isEqualTo(TaskRunState.SKIPPED);
         assertThat(taskRuns.onlyRun("after_after_broken").state()).isEqualTo(TaskRunState.SKIPPED);
+    }
+
+    @Test
+    void shouldSkipEveryTaskThatNeverStartedWhenFailFastTrips() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("broken")),
+                dependingOn(task("slow")),
+                task("after_slow"),
+                dependingOn(task("other"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.start(stepFor(planner, "slow"));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(List.of(taskRuns.onlyRun("after_slow"), taskRuns.onlyRun("other")))
+                .allSatisfy(skipped -> {
+                    assertThat(skipped.state()).isEqualTo(TaskRunState.SKIPPED);
+                    assertThat(skipped.attempts()).isEmpty();
+                });
+        assertThat(taskRuns.onlyRun("slow").state()).isEqualTo(TaskRunState.RUNNING);
     }
 
     @Test
@@ -500,6 +519,83 @@ class ExecutionPlannerTest {
     }
 
     @Test
+    void shouldTripFailFastOnlyOnACrashOrAFailureThatIsNotRetried() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null, retrying(task("flaky"), 2)));
+
+        var first = planner.start(stepFor(planner, "flaky"));
+
+        assertThat(first.tripsFailFast(failed("BOOM", "it broke"))).isTrue();
+        assertThat(first.tripsFailFast(new Outcome.Crashed(new IllegalStateException("kaput")))).isTrue();
+        assertThat(first.tripsFailFast(retryableFailure("FLAKY", "timed out"))).isFalse();
+        assertThat(first.tripsFailFast(succeeded(Map.of()))).isFalse();
+        assertThat(first.tripsFailFast(new Outcome.WaitUntil(NOON))).isFalse();
+    }
+
+    @Test
+    void shouldTripFailFastOnARetryableFailureOfTheLastAttempt() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null, retrying(task("flaky"), 2)));
+        planner.record(planner.start(stepFor(planner, "flaky")), retryableFailure("FLAKY", "timed out"));
+        now = NOON.plusMillis(50);
+
+        var last = planner.start(stepFor(planner, "flaky"));
+
+        assertThat(last.tripsFailFast(retryableFailure("FLAKY", "timed out"))).isTrue();
+    }
+
+    @Test
+    void shouldNotTripFailFastOnAFailureOfATaskThatAllowsFailure() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null, allowingFailure(task("optional"))));
+
+        var optional = planner.start(stepFor(planner, "optional"));
+
+        assertThat(optional.tripsFailFast(failed("BOOM", "it broke"))).isFalse();
+    }
+
+    @Test
+    void shouldNotTripFailFastUnderContinue() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null, task("broken")));
+
+        var broken = planner.start(stepFor(planner, "broken"));
+
+        assertThat(broken.tripsFailFast(failed("BOOM", "it broke"))).isFalse();
+    }
+
+    @Test
+    void shouldCancelATaskRunInFlightThatFailsAfterFailFastTripped() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("slow")),
+                dependingOn(task("broken"))));
+        var slow = planner.start(stepFor(planner, "slow"));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        planner.record(slow, failed("INTERRUPTED", "Task was interrupted"));
+
+        var cancelled = taskRuns.onlyRun("slow");
+        assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+        assertThat(cancelled.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
+        assertThat(cancelled.attempts())
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
+                .containsExactly(tuple(1, AttemptState.FAILED, "INTERRUPTED"));
+    }
+
+    @Test
+    void shouldKeepTheSuccessOfATaskRunInFlightThatSucceedsAfterFailFastTripped() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("slow")),
+                dependingOn(task("broken"))));
+        var slow = planner.start(stepFor(planner, "slow"));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        planner.record(slow, succeeded(Map.of("n", 1)));
+
+        assertThat(taskRuns.onlyRun("slow").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("slow").outputs()).isEqualTo(Map.of("n", 1));
+    }
+
+    @Test
     void shouldCancelAPlannedAttemptWhenFailFastTrips() {
         var planner = open(revision(ErrorHandling.FAIL_FAST, null,
                 retrying(dependingOn(task("flaky")), 2),
@@ -537,7 +633,7 @@ class ExecutionPlannerTest {
     }
 
     @Test
-    void shouldEndATaskRunForGoodWhenItsAttemptFailsAfterFailFastTripped() {
+    void shouldCancelRatherThanRetryATaskRunWhoseAttemptFailsAfterFailFastTripped() {
         var planner = open(revision(ErrorHandling.FAIL_FAST, null,
                 retrying(dependingOn(task("flaky")), 2),
                 dependingOn(task("broken"))));
@@ -549,10 +645,10 @@ class ExecutionPlannerTest {
 
         var ended = taskRuns.onlyRun("flaky");
         assertThat(ended.state()).isEqualTo(TaskRunState.FAILED);
-        assertThat(ended.errorCode()).isEqualTo("FLAKY");
+        assertThat(ended.errorCode()).isEqualTo("CANCELLED");
         assertThat(ended.attempts())
-                .extracting(Attempt::number, Attempt::state)
-                .containsExactly(tuple(1, AttemptState.FAILED));
+                .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
+                .containsExactly(tuple(1, AttemptState.FAILED, "FLAKY"));
         assertThat(planner.nextWake()).isEmpty();
     }
 
@@ -757,6 +853,22 @@ class ExecutionPlannerTest {
         assertThat(planner.nextWake()).isEmpty();
         assertThat(planner.verdict()).isEqualTo(
                 new Verdict.Failed("Task lost failed: Task run was running on a worker that stopped"));
+    }
+
+    @Test
+    void shouldNotSkipATaskRunLeftRunningByAStoppedWorkerWhenFailFastTripsOnResume() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("broken")),
+                dependingOn(task("lost")),
+                dependingOn(task("other")));
+        var execution = execution(revision);
+        var broken = taskRuns.save(startedRun(execution, "broken", 1).failed("BOOM", "it broke"));
+        var lost = taskRuns.save(startedRun(execution, "lost", 2));
+
+        open(revision, execution, List.of(broken, lost));
+
+        assertThat(taskRuns.onlyRun("lost").errorCode()).isEqualTo("WORKER_LOST");
+        assertThat(taskRuns.onlyRun("other").state()).isEqualTo(TaskRunState.SKIPPED);
     }
 
     private static TaskRun plannedRetry(Execution execution, Instant earliestStart) {

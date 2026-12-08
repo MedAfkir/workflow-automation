@@ -18,13 +18,17 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.StructuredTaskScope;
 import java.util.concurrent.StructuredTaskScope.Joiner;
+import java.util.concurrent.StructuredTaskScope.Subtask;
 import java.util.concurrent.TimeUnit;
 
 @Component
@@ -91,41 +95,53 @@ public class WorkflowRunner {
     /**
      * Starts every ready Task run up to {@code concurrencyMax} in flight, records each one as
      * it completes, and returns once nothing is in flight and nothing is ready, or once
-     * cancelled and the Task runs in flight have completed. The planner and the in-flight
-     * count are only ever touched on this thread.
+     * cancelled and the Task runs in flight have completed. A completion that trips FAIL_FAST
+     * cancels the scope, which interrupts the Task runs in flight; they are recorded once
+     * they have ended. The planner and the Task runs in flight are only ever touched on this
+     * thread.
      */
     private void runTaskRuns(ExecutionPlanner planner,
                              TaskRunSequence sequence,
                              CancellationToken cancellation,
                              Integer concurrencyMax) {
         var completions = new LinkedBlockingQueue<Completion>();
-        try (var scope = StructuredTaskScope.open(Joiner.<Object>awaitAll(),
+        var inFlight = new HashMap<UUID, StartedTaskRun>();
+        try (var scope = StructuredTaskScope.open(
+                Joiner.<Completion>allUntil(completed -> tripsFailFast(completed, cancellation)),
                 cfg -> cfg.withName("execution-task-runs")
                           .withThreadFactory(Thread.ofVirtual().factory()))) {
-            int inFlight = 0;
             try {
                 while (true) {
                     if (!cancellation.isCancelled()) {
                         for (var step : planner.ready()) {
-                            if (concurrencyMax != null && inFlight >= concurrencyMax) break;
+                            // FAIL_FAST tripped on a worker: a step left unstarted is saved SKIPPED
+                            // once the trip is recorded.
+                            if (scope.isCancelled()) break;
+                            if (concurrencyMax != null && inFlight.size() >= concurrencyMax) break;
                             var started = planner.start(step);
+                            inFlight.put(started.taskRun().id(), started);
+                            // Queued before the forked work returns, so the completion that trips
+                            // FAIL_FAST is recorded ahead of every Task run its cancel interrupts.
                             scope.fork(() -> {
-                                completions.add(work(started, sequence, cancellation));
+                                var completion = work(started, sequence, cancellation);
+                                completions.add(completion);
+                                return completion;
                             });
-                            inFlight++;
                         }
                     }
-                    if (inFlight == 0) break;
+                    // A fork made after FAIL_FAST cancelled the scope never runs, so it would
+                    // never complete: join the scope instead of waiting for each Task run.
+                    if (inFlight.isEmpty() || scope.isCancelled()) break;
                     // Once cancelled, ready() is no longer called, and at the cap a planned Attempt
                     // that is due cannot start, so a wake time that has passed would never clear:
                     // wait for completions only.
-                    var capReached = concurrencyMax != null && inFlight >= concurrencyMax;
+                    var capReached = concurrencyMax != null && inFlight.size() >= concurrencyMax;
                     var wake = cancellation.isCancelled() || capReached
                             ? Optional.<Instant>empty()
                             : planner.nextWake();
                     var completion = nextCompletion(completions, wake);
                     if (completion != null) {
-                        inFlight--;
+                        inFlight.remove(completion.started().taskRun().id());
                         planner.record(completion.started(), completion.outcome());
                     }
                 }
@@ -141,8 +157,22 @@ public class WorkflowRunner {
         }
         // Task runs the closing scope interrupted still posted how they ended.
         for (Completion left; (left = completions.poll()) != null; ) {
+            inFlight.remove(left.started().taskRun().id());
             planner.record(left.started(), left.outcome());
         }
+        // Forked after FAIL_FAST cancelled the scope, so it never ran and posted nothing.
+        for (var neverRan : inFlight.values()) {
+            planner.record(neverRan, new Outcome.Failed(
+                    "CANCELLED", "Cancelled before it ran", Map.of(), false));
+        }
+    }
+
+    // Runs on the worker that completed, so it reads only the immutable snapshot. Once the lease
+    // is lost or a Kill is requested, the Task runs in flight are awaited as before, not interrupted.
+    private static boolean tripsFailFast(Subtask<Completion> completed, CancellationToken cancellation) {
+        return !cancellation.isCancelled()
+                && completed.state() == Subtask.State.SUCCESS
+                && completed.get().tripsFailFast();
     }
 
     private Completion work(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {

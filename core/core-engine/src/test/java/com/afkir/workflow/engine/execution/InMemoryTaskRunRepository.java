@@ -10,11 +10,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 
 final class InMemoryTaskRunRepository implements TaskRunRepository {
 
     private final Map<UUID, TaskRun> store = new LinkedHashMap<>();
     private String stopWorkerOnEnding;
+    private volatile Hold hold;
+
+    private record Hold(String taskId, TaskRunState state, CountDownLatch onHold, CountDownLatch until) {
+        boolean matches(TaskRun taskRun) {
+            return taskRun.taskId().value().equals(taskId) && taskRun.state() == state;
+        }
+    }
 
     static final class WorkerStopped extends RuntimeException {
         WorkerStopped(String taskId) {
@@ -30,8 +38,36 @@ final class InMemoryTaskRunRepository implements TaskRunRepository {
         stopWorkerOnEnding = taskId;
     }
 
+    /**
+     * Makes the next save of the Task run of {@code taskId} in {@code state} count {@code onHold}
+     * down and then wait until {@code until} opens, so that the runner is held at that save.
+     */
+    void holdSave(String taskId, TaskRunState state, CountDownLatch onHold, CountDownLatch until) {
+        hold = new Hold(taskId, state, onHold, until);
+    }
+
     @Override
-    public synchronized TaskRun save(TaskRun taskRun) {
+    public TaskRun save(TaskRun taskRun) {
+        // As on the database: the engine runs on virtual threads, whose sockets close on interrupt.
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("Closed by interrupt: cannot save the Task run of " + taskRun.taskId().value());
+        }
+        var held = hold;
+        if (held != null && held.matches(taskRun)) {
+            hold = null;
+            held.onHold().countDown();
+            // Waits outside the lock, so that other threads can still save and read Task runs meanwhile.
+            try {
+                held.until().await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while holding the save of " + held.taskId(), e);
+            }
+        }
+        return store(taskRun);
+    }
+
+    private synchronized TaskRun store(TaskRun taskRun) {
         if (taskRun.taskId().value().equals(stopWorkerOnEnding) && taskRun.state() != TaskRunState.RUNNING) {
             stopWorkerOnEnding = null;
             throw new WorkerStopped(taskRun.taskId().value());

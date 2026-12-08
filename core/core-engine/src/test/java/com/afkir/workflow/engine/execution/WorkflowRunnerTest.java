@@ -18,8 +18,10 @@ import com.afkir.workflow.domain.workflow.WorkflowRepository;
 import com.afkir.workflow.domain.workflow.WorkflowRevision;
 import com.afkir.workflow.engine.dispatch.ExecutionLeaseRepository;
 import com.afkir.workflow.engine.dispatch.LeaseContext;
+import com.afkir.workflow.engine.execution.TestPlugins.BlocksUntilInterruptedPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.CrashesOnRetryPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.FailingPlugin;
+import com.afkir.workflow.engine.execution.TestPlugins.FailsWhenReleasedPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.FlakyPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.SlowSucceedPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.ThrowingPlugin;
@@ -39,7 +41,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.dependingOn;
@@ -58,6 +62,8 @@ class WorkflowRunnerTest {
     private static final LeaseContext LEASE = new LeaseContext("test-worker", Duration.ofMinutes(5));
     private static final String SLOW = "test.SlowSucceedPlugin";
     private static final String FAILING = "test.FailingPlugin";
+    private static final String BLOCKING = "test.BlocksUntilInterruptedPlugin";
+    private static final String FAILS_WHEN_RELEASED = "test.FailsWhenReleasedPlugin";
     private static final String FOR_EACH = "io.workflowplatform.builtin.ForEach";
     private static final String WAIT = "io.workflowplatform.builtin.Wait";
 
@@ -65,6 +71,8 @@ class WorkflowRunnerTest {
     private final InMemoryExecutionRepository executions = new InMemoryExecutionRepository();
     private final InMemoryWorkflowRepository workflows = new InMemoryWorkflowRepository();
     private final SlowSucceedPlugin slow = new SlowSucceedPlugin();
+    private final BlocksUntilInterruptedPlugin blocking = new BlocksUntilInterruptedPlugin();
+    private final FailsWhenReleasedPlugin failsWhenReleased = new FailsWhenReleasedPlugin();
     private WorkflowRunner runner;
 
     @BeforeEach
@@ -73,7 +81,7 @@ class WorkflowRunnerTest {
         var renderer = new IdentityRenderer();
         var registry = new PluginRegistry(
                 List.of(new Log(), slow, new FailingPlugin(), new ThrowingPlugin(), new FlakyPlugin(1),
-                        new CrashesOnRetryPlugin()),
+                        new CrashesOnRetryPlugin(), blocking, failsWhenReleased),
                 List.of(new ForEach(), new Wait()));
         var taskExecutor = new TaskExecutor(registry, mapper, renderer,
                 ns -> RunContextImpl.noopSecrets(), event -> { });
@@ -109,8 +117,81 @@ class WorkflowRunnerTest {
     }
 
     @Test
+    void shouldCancelTheTaskRunsInFlightWhenFailFastTrips() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("blocking", BLOCKING, Map.of())),
+                sleeping("after_blocking", 10),
+                dependingOn(failing("broken")));
+
+        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(execution.errorMessage()).isEqualTo("Task broken failed: Fail requested for value=broken");
+        var cancelled = taskRuns.onlyRun("blocking");
+        assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+        assertThat(cancelled.errorMessage()).isEqualTo("Cancelled: Task broken failed: Fail requested for value=broken");
+        assertThat(taskRuns.onlyRun("after_blocking").state()).isEqualTo(TaskRunState.SKIPPED);
+    }
+
+    @Test
+    void shouldSkipRatherThanStartATaskThatBecomesReadyWhenFailFastTripped() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("blocking", BLOCKING, Map.of())),
+                dependingOn(task("broken", FAILS_WHEN_RELEASED, Map.of())),
+                dependingOn(sleeping("first", 10)),
+                sleeping("late", 10));
+        taskRuns.holdSave("first", TaskRunState.SUCCESS, failsWhenReleased.release(), blocking.interrupted());
+
+        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        var late = taskRuns.onlyRun("late");
+        assertThat(late.state()).isEqualTo(TaskRunState.SKIPPED);
+        assertThat(late.attempts()).isEmpty();
+    }
+
+    @Test
+    void shouldCancelWithoutRunningItATaskRunStartedWhenFailFastTripped() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("blocking", BLOCKING, Map.of())),
+                dependingOn(task("broken", FAILS_WHEN_RELEASED, Map.of())),
+                dependingOn(sleeping("first", 10)),
+                sleeping("late", 10));
+        taskRuns.holdSave("late", TaskRunState.RUNNING, failsWhenReleased.release(), blocking.interrupted());
+
+        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        var late = taskRuns.onlyRun("late");
+        assertThat(late.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(late.errorCode()).isEqualTo("CANCELLED");
+        assertThat(late.errorMessage()).isEqualTo("Cancelled: Task broken failed: Released to fail");
+        assertThat(slow.runsByTask()).doesNotContainKey("late");
+    }
+
+    @Test
+    void shouldSaveHowAChildTaskRunEndedWhenFailFastInterruptsItsParent() throws Exception {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(forEach("loop", List.of("a"), Map.of(
+                        "id", "item", "type", BLOCKING, "config", Map.of()))),
+                dependingOn(task("broken", FAILS_WHEN_RELEASED, Map.of())));
+        var running = CompletableFuture.supplyAsync(() -> run(revision));
+        assertThat(blocking.started().await(10, TimeUnit.SECONDS)).isTrue();
+
+        failsWhenReleased.release().countDown();
+
+        var execution = running.get(10, TimeUnit.SECONDS);
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(taskRuns.onlyRun("loop").errorCode()).isEqualTo("CANCELLED");
+        assertThat(childRuns())
+                .extracting(TaskRun::state, TaskRun::errorCode)
+                .containsExactly(tuple(TaskRunState.FAILED, "INTERRUPTED"));
+    }
+
+    @Test
     void shouldFailTheTaskRunOfAPluginThatThrowsAndStillReachAVerdict() {
-        var revision = revision(
+        var revision = revision(ErrorHandling.CONTINUE, null,
                 dependingOn(task("crashing", "test.ThrowingPlugin", Map.of())),
                 dependingOn(sleeping("other", 50)));
 
@@ -294,6 +375,10 @@ class WorkflowRunnerTest {
 
     private static TaskDefinition sleeping(String id, int durationMs) {
         return task(id, SLOW, Map.of("durationMs", durationMs));
+    }
+
+    private static TaskDefinition failing(String id) {
+        return task(id, FAILING, Map.of("failOn", id, "value", id));
     }
 
     private static TaskDefinition waitTask(String id, String duration) {
