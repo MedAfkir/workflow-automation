@@ -47,7 +47,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         active
           ? 'bg-cmd-sel'
           : isFail
-            ? 'bg-cmd-fail-wash hover:bg-cmd-hover'
+            ? 'bg-cmd-fail-wash hover:bg-cmd-fail-wash-hover'
             : 'hover:bg-cmd-hover',
       )}
     >
@@ -57,12 +57,14 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         <div className="truncate font-mono text-base font-medium text-cmd-fg">
           {execution.workflowKey}
         </div>
-        <div className="mt-0.5 truncate font-mono text-xs text-cmd-fg-mute">
+        <div className="mt-0.5 truncate font-mono text-xs text-cmd-fg-mute group-hover:text-cmd-fg-dim">
           {execution.workflowNamespace}
           <span className="mx-1.5 text-cmd-line-strong">-</span>
           rev {execution.workflowRevision}
           <span className="mx-1.5 text-cmd-line-strong">-</span>
           {shortId(execution.id)}
+          <span className="mx-1.5 text-cmd-line-strong">-</span>
+          {execution.triggerType.toLowerCase()}
           {execution.errorMessage && (
             <>
               <span className="mx-1.5 text-cmd-line-strong">-</span>
@@ -74,10 +76,6 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
             </>
           )}
         </div>
-      </div>
-
-      <div className="font-mono text-xs lowercase text-cmd-fg-mute">
-        {execution.triggerType.toLowerCase()}
       </div>
 
       <div
@@ -108,7 +106,6 @@ export function ExecutionRowSkeleton() {
         <SkeletonBar className="w-40" />
         <SkeletonBar className="h-2 w-56" />
       </div>
-      <SkeletonBar className="w-14" />
       <SkeletonBar className="w-16" />
       <SkeletonBar className="w-10" />
     </>

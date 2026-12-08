@@ -19,6 +19,7 @@
     --cmd-accent: 0.78 0.125 195;
     --cmd-accent-dim: 0.56 0.1 195;
     --cmd-fail-wash: 0.21 0.03 25;
+    --cmd-fail-wash-hover: 0.26 0.04 25;
 
     --run-created: 0.7 0.018 195;
     --run-pending: 0.7 0.018 195;
