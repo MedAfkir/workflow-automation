@@ -3,13 +3,17 @@ package com.afkir.workflow.domain.workflow;
 import com.afkir.workflow.domain.namespace.NamespaceKey;
 import com.afkir.workflow.domain.task.ErrorHandling;
 import com.afkir.workflow.domain.task.TaskDefinition;
+import com.afkir.workflow.domain.task.TaskDependencies;
 import com.afkir.workflow.domain.task.TaskId;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.SequencedMap;
 import java.util.Set;
 
 public record WorkflowDefinition(
@@ -51,6 +55,17 @@ public record WorkflowDefinition(
                                         List<TaskDefinition> errors) {
         return new WorkflowDefinition(namespaceKey, description, inputs, variables,
                 tasks, triggers, errors, ErrorHandling.FAIL_FAST, Concurrency.UNLIMITED);
+    }
+
+    /** Each Task's Dependencies, an Implicit dependency resolved, keyed by Task id in declared order. */
+    public SequencedMap<TaskId, TaskDependencies> dependencies() {
+        var dependencies = new LinkedHashMap<TaskId, TaskDependencies>();
+        TaskId previous = null;
+        for (var t : tasks) {
+            dependencies.put(t.id(), new TaskDependencies(t.effectiveDependsOn(previous), !t.hasImplicitDependency()));
+            previous = t.id();
+        }
+        return Collections.unmodifiableSequencedMap(dependencies);
     }
 
     private static void validateUniqueIds(List<TaskDefinition> tasks) {

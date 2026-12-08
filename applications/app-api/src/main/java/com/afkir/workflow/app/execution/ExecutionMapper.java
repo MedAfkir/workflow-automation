@@ -9,6 +9,7 @@ import com.afkir.workflow.domain.execution.Attempt;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.task.TaskDefinition;
+import com.afkir.workflow.domain.task.TaskDependencies;
 import com.afkir.workflow.domain.task.TaskId;
 import com.afkir.workflow.domain.workflow.Workflow;
 import com.afkir.workflow.domain.workflow.WorkflowDefinition;
@@ -79,20 +80,11 @@ public final class ExecutionMapper {
                 ? def.retryPolicy().maxAttempts()
                 : 1;
 
-        List<String> dependsOn;
-        boolean explicit;
-        if (def == null) {
-            
-            dependsOn = List.of();
-            explicit = false;
-        } else if (def.hasImplicitDependency()) {
-            explicit = false;
-            var prev = ctx.previousByTaskId.get(r.taskId().value());
-            dependsOn = prev == null ? List.of() : List.of(prev);
-        } else {
-            explicit = true;
-            dependsOn = def.dependsOn().stream().map(TaskId::value).toList();
-        }
+        var dependencies = ctx.dependencies.get(r.taskId());
+        List<String> dependsOn = dependencies == null
+                ? List.of()
+                : dependencies.dependsOn().stream().map(TaskId::value).toList();
+        boolean explicit = dependencies != null && dependencies.declared();
 
         return new TaskRunResponse(
                 r.id(),
@@ -130,20 +122,14 @@ public final class ExecutionMapper {
 
     public record TaskDefinitionLookup(
             Map<String, TaskDefinition> byTaskId,
-            Map<String, String> previousByTaskId) {
+            Map<TaskId, TaskDependencies> dependencies) {
 
         public static TaskDefinitionLookup from(WorkflowDefinition definition) {
             var byTaskId = new HashMap<String, TaskDefinition>(definition.tasks().size());
-            var previousByTaskId = new HashMap<String, String>(definition.tasks().size());
-            TaskId previous = null;
             for (var t : definition.tasks()) {
                 byTaskId.put(t.id().value(), t);
-                if (previous != null) {
-                    previousByTaskId.put(t.id().value(), previous.value());
-                }
-                previous = t.id();
             }
-            return new TaskDefinitionLookup(byTaskId, previousByTaskId);
+            return new TaskDefinitionLookup(byTaskId, definition.dependencies());
         }
     }
 }

@@ -44,3 +44,11 @@ dependencies {
     testImplementation libs.awaitility
     testRuntimeOnly libs.junit.platform.launcher
 }
+
+tasks.named('test') {
+    def definitionCases = rootProject.file('testdata/workflow-definition/cases.yaml')
+    inputs.file(definitionCases)
+            .withPropertyName('definitionCases')
+            .withPathSensitivity(PathSensitivity.NONE)
+    systemProperty 'workflow.definition-cases', definitionCases.absolutePath
+}
