@@ -69,6 +69,12 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
     }
 
     @Override
+    @Transactional
+    public List<TaskRun> saveAll(List<TaskRun> taskRuns) {
+        return taskRuns.stream().map(this::save).toList();
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public List<TaskRun> findByExecutionIdOrderBySequence(ExecutionId executionId) {
         var entities = jpa.findByExecutionIdOrderBySequence(executionId.value());
