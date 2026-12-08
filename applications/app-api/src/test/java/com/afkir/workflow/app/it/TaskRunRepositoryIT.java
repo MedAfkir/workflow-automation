@@ -14,15 +14,18 @@ import com.afkir.workflow.domain.workflow.WorkflowId;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 @TestPropertySource(properties = {
@@ -147,5 +150,19 @@ class TaskRunRepositoryIT extends IntegrationTestBase {
         var read = taskRuns.findByExecutionIdOrderBySequence(execution.id());
 
         assertThat(read).singleElement().extracting(TaskRun::iterationConcurrency).isEqualTo(3);
+    }
+
+    @Test
+    void shouldSaveNoneOfTheTaskRunsWhenOneOfThemCannotBeSaved() {
+        var execution = executions.save(
+                Execution.create(WorkflowId.generate(), UUID.randomUUID(), "MANUAL", null, Map.of()));
+        var loop = TaskRun.create(execution.id(), new TaskId("loop"), "test.ForEach", 1, Map.of()).started();
+        var childOfNoTaskRun = TaskRun.createChild(execution.id(), UUID.randomUUID(), 0, 2, new ChildTask(
+                TaskDefinition.of(new TaskId("log_item"), "test.Log", Map.of(), null, null), Map.of()));
+
+        assertThatThrownBy(() -> taskRuns.saveAll(List.of(loop, childOfNoTaskRun)))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        assertThat(taskRuns.findByExecutionIdOrderBySequence(execution.id())).isEmpty();
     }
 }

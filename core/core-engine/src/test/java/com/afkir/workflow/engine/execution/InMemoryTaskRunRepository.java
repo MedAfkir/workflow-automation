@@ -11,11 +11,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.Predicate;
 
 final class InMemoryTaskRunRepository implements TaskRunRepository {
 
     private final Map<UUID, TaskRun> store = new LinkedHashMap<>();
-    private String stopWorkerOnEnding;
+    private Predicate<TaskRun> stopWorkerOn;
     private volatile Hold hold;
 
     private record Hold(String taskId, TaskRunState state, CountDownLatch onHold, CountDownLatch until) {
@@ -25,8 +26,8 @@ final class InMemoryTaskRunRepository implements TaskRunRepository {
     }
 
     static final class WorkerStopped extends RuntimeException {
-        WorkerStopped(String taskId) {
-            super("Worker stopped before it saved how the Task run of " + taskId + " ended");
+        WorkerStopped(TaskRun taskRun) {
+            super("Worker stopped before it saved the Task run of " + taskRun.taskId().value() + " " + taskRun.state());
         }
     }
 
@@ -35,7 +36,15 @@ final class InMemoryTaskRunRepository implements TaskRunRepository {
      * instead, so that the Task run stays RUNNING as a worker that stops leaves it.
      */
     synchronized void stopWorkerOnEnding(String taskId) {
-        stopWorkerOnEnding = taskId;
+        stopWorkerOn = taskRun -> taskRun.taskId().value().equals(taskId) && taskRun.state() != TaskRunState.RUNNING;
+    }
+
+    /**
+     * Makes the next save of a Task run of {@code taskId} in {@code state} throw
+     * {@link WorkerStopped} instead, as a worker that stops before it saved it.
+     */
+    synchronized void stopWorkerOnSaving(String taskId, TaskRunState state) {
+        stopWorkerOn = taskRun -> taskRun.taskId().value().equals(taskId) && taskRun.state() == state;
     }
 
     /**
@@ -67,10 +76,32 @@ final class InMemoryTaskRunRepository implements TaskRunRepository {
         return store(taskRun);
     }
 
+    // As on the database, a save that fails undoes those before it. Not synchronized as a whole,
+    // so that a held save still lets other threads read meanwhile.
+    @Override
+    public List<TaskRun> saveAll(List<TaskRun> taskRuns) {
+        var before = snapshot();
+        try {
+            return taskRuns.stream().map(this::save).toList();
+        } catch (RuntimeException e) {
+            restore(before);
+            throw e;
+        }
+    }
+
+    private synchronized Map<UUID, TaskRun> snapshot() {
+        return new LinkedHashMap<>(store);
+    }
+
+    private synchronized void restore(Map<UUID, TaskRun> snapshot) {
+        store.clear();
+        store.putAll(snapshot);
+    }
+
     private synchronized TaskRun store(TaskRun taskRun) {
-        if (taskRun.taskId().value().equals(stopWorkerOnEnding) && taskRun.state() != TaskRunState.RUNNING) {
-            stopWorkerOnEnding = null;
-            throw new WorkerStopped(taskRun.taskId().value());
+        if (stopWorkerOn != null && stopWorkerOn.test(taskRun)) {
+            stopWorkerOn = null;
+            throw new WorkerStopped(taskRun);
         }
         store.put(taskRun.id(), taskRun);
         return taskRun;

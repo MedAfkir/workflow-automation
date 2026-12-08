@@ -27,6 +27,7 @@ import static com.afkir.workflow.engine.execution.WorkflowFixtures.retrying;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.revision;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.task;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 class ExecutionPlannerTest {
@@ -1434,6 +1435,22 @@ class ExecutionPlannerTest {
 
         assertThat(taskRuns.onlyRun("loop").errorCode()).isEqualTo("WORKER_LOST");
         assertThat(planner.ready()).isEmpty();
+    }
+
+    @Test
+    void shouldCloseAForEachAsWorkerLostWhenItsWorkerStoppedWhileSavingItsChildTaskRuns() {
+        var revision = revision(task("loop"));
+        var execution = execution(revision);
+        var interrupted = open(revision, execution, List.of());
+        var loop = interrupted.start(stepFor(interrupted, "loop"));
+        taskRuns.stopWorkerOnSaving("log_item", TaskRunState.PENDING);
+        assertThatThrownBy(() -> interrupted.record(loop, forEach(1, List.of("a", "b"), task("fetch"), task("log_item"))))
+                .isInstanceOf(InMemoryTaskRunRepository.WorkerStopped.class);
+
+        open(revision, execution, taskRuns.findByExecutionIdOrderBySequence(execution.id()));
+
+        assertThat(taskRuns.childRuns()).isEmpty();
+        assertThat(taskRuns.onlyRun("loop").errorCode()).isEqualTo("WORKER_LOST");
     }
 
     /** Runs a ForEach over a, b and c, recording the Child task runs started together latest first. */

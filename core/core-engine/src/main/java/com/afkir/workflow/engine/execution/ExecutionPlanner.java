@@ -325,13 +325,17 @@ public final class ExecutionPlanner {
         }
     }
 
+    // Saved together, so that a worker that stops meanwhile leaves the parent without children, to
+    // be closed as WORKER_LOST on resume, rather than with some of them, to end without the others.
     private void spawn(StartedTaskRun started, Outcome.Spawned spawned) {
-        var parentRun = taskRuns.save(started.taskRun().withIterationConcurrency(spawned.concurrency()));
-        var childRuns = spawned.children().stream()
-                .map(child -> taskRuns.save(TaskRun.createChild(execution.id(), parentRun.id(),
-                        child.iteration(), sequence.next(), new ChildTask(child.taskDef(), child.contextOverrides()))))
-                .toList();
-        endWhenSettled(addParent(parentRun, started.task(), childRuns));
+        var parentRun = started.taskRun().withIterationConcurrency(spawned.concurrency());
+        var toSave = new ArrayList<>(List.of(parentRun));
+        for (var child : spawned.children()) {
+            toSave.add(TaskRun.createChild(execution.id(), parentRun.id(), child.iteration(), sequence.next(),
+                    new ChildTask(child.taskDef(), child.contextOverrides())));
+        }
+        var saved = taskRuns.saveAll(toSave);
+        endWhenSettled(addParent(saved.getFirst(), started.task(), saved.subList(1, saved.size())));
     }
 
     // Its Child task runs are in declared order: by Iteration, then by their order in the Iteration.
