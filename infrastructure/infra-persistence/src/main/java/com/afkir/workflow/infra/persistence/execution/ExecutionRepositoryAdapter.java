@@ -3,14 +3,17 @@ package com.afkir.workflow.infra.persistence.execution;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
+import com.afkir.workflow.domain.execution.ExecutionSearch;
 import com.afkir.workflow.domain.execution.ExecutionState;
 import com.afkir.workflow.domain.workflow.WorkflowId;
-import org.springframework.data.domain.PageRequest;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,10 +23,12 @@ public class ExecutionRepositoryAdapter implements ExecutionRepository {
 
     private final ExecutionJpaRepository jpa;
     private final ObjectMapper mapper;
+    private final EntityManager em;
 
-    public ExecutionRepositoryAdapter(ExecutionJpaRepository jpa, ObjectMapper mapper) {
+    public ExecutionRepositoryAdapter(ExecutionJpaRepository jpa, ObjectMapper mapper, EntityManager em) {
         this.jpa = jpa;
         this.mapper = mapper;
+        this.em = em;
     }
 
     @Override
@@ -65,13 +70,54 @@ public class ExecutionRepositoryAdapter implements ExecutionRepository {
 
     @Override
     @Transactional(readOnly = true)
-    public List<Execution> findRecent(int limit, ExecutionState stateFilter) {
-        
-        var pageable = PageRequest.of(0, Math.max(1, limit));
-        var entities = stateFilter == null
-                ? jpa.findAllByOrderByCreatedAtDesc(pageable)
-                : jpa.findByStateOrderByCreatedAtDesc(stateFilter.name(), pageable);
+    public List<Execution> search(ExecutionSearch search) {
+        var conditions = new ArrayList<String>();
+        var parameters = new HashMap<String, Object>();
+        if (!search.states().isEmpty()) {
+            conditions.add("e.state IN (:states)");
+            parameters.put("states", search.states().stream().map(Enum::name).toList());
+        }
+        if (isSet(search.workflowKey())) {
+            conditions.add("w.\"key\" ILIKE :workflowKey");
+            parameters.put("workflowKey", containing(search.workflowKey()));
+        }
+        if (isSet(search.namespace())) {
+            conditions.add("w.namespace ILIKE :namespace");
+            parameters.put("namespace", containing(search.namespace()));
+        }
+        if (isSet(search.triggerType())) {
+            conditions.add("UPPER(e.trigger_type) = UPPER(:triggerType)");
+            parameters.put("triggerType", search.triggerType());
+        }
+        if (isSet(search.executionId())) {
+            conditions.add("CAST(e.id AS TEXT) ILIKE :executionId");
+            parameters.put("executionId", containing(search.executionId()));
+        }
+        if (isSet(search.text())) {
+            conditions.add("(w.\"key\" ILIKE :text OR w.namespace ILIKE :text OR CAST(e.id AS TEXT) ILIKE :text)");
+            parameters.put("text", containing(search.text()));
+        }
+
+        var sql = "SELECT e.* FROM execution e JOIN workflow w ON w.id = e.workflow_id"
+                + (conditions.isEmpty() ? "" : " WHERE " + String.join(" AND ", conditions))
+                + " ORDER BY e.created_at DESC LIMIT :limit";
+        var query = em.createNativeQuery(sql, ExecutionEntity.class);
+        parameters.forEach(query::setParameter);
+        query.setParameter("limit", search.limit());
+
+        @SuppressWarnings("unchecked")
+        List<ExecutionEntity> entities = query.getResultList();
         return entities.stream().map(this::toDomain).toList();
+    }
+
+    private static boolean isSet(String criterion) {
+        return criterion != null && !criterion.isBlank();
+    }
+
+    // Backslash is Postgres' default LIKE escape character.
+    private static String containing(String fragment) {
+        var literal = fragment.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        return "%" + literal + "%";
     }
 
     private Execution toDomain(ExecutionEntity e) {

@@ -5,6 +5,7 @@ import com.afkir.workflow.domain.execution.AttemptState;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
+import com.afkir.workflow.domain.execution.ExecutionSearch;
 import com.afkir.workflow.domain.execution.ExecutionState;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunState;
@@ -499,7 +500,7 @@ class WorkflowRunnerTest {
         }
 
         @Override
-        public List<Execution> findRecent(int limit, ExecutionState stateFilter) {
+        public List<Execution> search(ExecutionSearch search) {
             throw new UnsupportedOperationException();
         }
     }

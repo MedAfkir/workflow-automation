@@ -13,6 +13,6 @@ public interface ExecutionRepository {
 
     List<Execution> findByWorkflowId(WorkflowId workflowId);
 
-    
-    List<Execution> findRecent(int limit, ExecutionState stateFilter);
+    /** The Executions that match {@code search}, newest first, at most {@code search.limit()} of them. */
+    List<Execution> search(ExecutionSearch search);
 }

@@ -5,7 +5,7 @@ import com.afkir.workflow.app.workflow.WorkflowNotFoundException;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
-import com.afkir.workflow.domain.execution.ExecutionState;
+import com.afkir.workflow.domain.execution.ExecutionSearch;
 import com.afkir.workflow.domain.execution.IdempotencyKeyRepository;
 import com.afkir.workflow.domain.execution.IdempotencyRecord;
 import com.afkir.workflow.domain.execution.TaskRun;
@@ -129,8 +129,8 @@ public class ExecutionService {
     }
 
     @Transactional(readOnly = true)
-    public List<ExecutionContext> findRecent(int limit, ExecutionState stateFilter) {
-        return executionRepository.findRecent(limit, stateFilter).stream()
+    public List<ExecutionContext> search(ExecutionSearch search) {
+        return executionRepository.search(search).stream()
                 .map(this::resolveContext)
                 .toList();
     }
