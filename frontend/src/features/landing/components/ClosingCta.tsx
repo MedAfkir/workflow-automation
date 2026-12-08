@@ -42,8 +42,8 @@ export function ClosingCta() {
       <footer className="mx-auto max-w-[1180px] px-6 py-10">
         <div className="flex flex-col gap-8 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-cmd-accent">
-              <Workflow className="h-3.5 w-3.5 text-cmd-bg" aria-hidden />
+            <span className="flex h-7 w-7 items-center justify-center rounded-md border border-cmd-line bg-cmd-surface">
+              <Workflow className="h-3.5 w-3.5 text-cmd-fg" aria-hidden />
             </span>
             <span className="font-mono leading-tight">
               <span className="block text-base font-semibold text-cmd-fg">workflow</span>
