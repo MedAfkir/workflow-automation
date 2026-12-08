@@ -31,6 +31,10 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
     );
   const started = execution.startedAt ? relativeTime(execution.startedAt, now) : '-';
   const isFail = execution.state === 'FAILED' || execution.state === 'KILLED';
+  const cause = execution.failureCause;
+  const causeLabel = cause
+    ? `, ${cause.taskId} attempt ${cause.attempt} of ${cause.maxAttempts}`
+    : '';
 
   return (
     <Link
@@ -38,7 +42,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       to={`/executions/${execution.id}`}
       tabIndex={tabIndex}
       onFocus={onFocus}
-      aria-label={`${execution.workflowKey}, ${execution.state.toLowerCase()}, started ${started}`}
+      aria-label={`${execution.workflowKey}, ${execution.state.toLowerCase()}${causeLabel}, started ${started}`}
       className={cn(
         'group grid items-center gap-4 px-6 py-2.5',
         ROW_GRID,
@@ -51,7 +55,17 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
             : 'hover:bg-cmd-hover',
       )}
     >
-      <StatusBadge state={execution.state} />
+      <div className="min-w-0">
+        <StatusBadge state={execution.state} />
+        {cause && (
+          <div className="mt-0.5 flex gap-1 font-mono text-xs text-cmd-fg-mute group-hover:text-cmd-fg-dim">
+            <span className="truncate">{cause.taskId}</span>{' '}
+            <span className="shrink-0 tabular-nums">
+              {cause.attempt}/{cause.maxAttempts}
+            </span>
+          </div>
+        )}
+      </div>
 
       <div className="min-w-0">
         <div className="truncate font-mono text-base font-medium text-cmd-fg">

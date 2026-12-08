@@ -4,6 +4,7 @@ import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
 import com.afkir.workflow.domain.execution.ExecutionState;
+import com.afkir.workflow.domain.execution.FailureCause;
 import com.afkir.workflow.domain.namespace.NamespaceKey;
 import com.afkir.workflow.domain.task.TaskDefinition;
 import com.afkir.workflow.domain.task.TaskId;
@@ -30,6 +31,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
 import static com.afkir.workflow.domain.execution.ExecutionState.FAILED;
@@ -179,6 +182,25 @@ class ExecutionListIT extends IntegrationTestBase {
         assertThat(listIds("limit=2")).containsExactly(newest, middle);
     }
 
+    @Test
+    void shouldReturnTheFailureCauseOfAFailedExecutionAndNullOnTheOthers() {
+        var sync = seedWorkflow("billing", "sync-invoices");
+        var failed = seedExecution(sync, 1, execution -> execution.failed(
+                "Task fetch_billing failed: HTTP 500", new FailureCause(new TaskId("fetch_billing"), 3, 3)));
+        var failedBeforeTheMigration = seedExecution(sync, FAILED, 2);
+        var killed = seedExecution(sync, 3, Execution::killRequested);
+        var succeeded = seedExecution(sync, SUCCESS, 4);
+
+        var listed = listById("");
+
+        var cause = listed.get(failed).path("failureCause");
+        assertThat(cause.path("taskId").asString()).isEqualTo("fetch_billing");
+        assertThat(cause.path("attempt").asInt()).isEqualTo(3);
+        assertThat(cause.path("maxAttempts").asInt()).isEqualTo(3);
+        assertThat(List.of(failedBeforeTheMigration, killed, succeeded))
+                .allSatisfy(id -> assertThat(listed.get(id).path("failureCause").isNull()).isTrue());
+    }
+
     private record SeededWorkflow(WorkflowId id, UUID revisionId) {
     }
 
@@ -198,17 +220,31 @@ class ExecutionListIT extends IntegrationTestBase {
         return seedExecution(UUID.randomUUID().toString(), workflow, state, "MANUAL", createdAtMinute);
     }
 
+    private String seedExecution(SeededWorkflow workflow, int createdAtMinute, UnaryOperator<Execution> ending) {
+        return seedExecution(UUID.randomUUID().toString(), workflow, "MANUAL", createdAtMinute, ending);
+    }
+
     private String seedExecution(String id, SeededWorkflow workflow, ExecutionState state,
                                  String triggerType, int createdAtMinute) {
-        executions.save(new Execution(
-                new ExecutionId(UUID.fromString(id)), workflow.id(), workflow.revisionId(), state,
+        return seedExecution(id, workflow, triggerType, createdAtMinute, execution -> execution.withState(state));
+    }
+
+    /** Seeds a CREATED Execution brought to its state by {@code ending}, such as {@code Execution::killRequested}. */
+    private String seedExecution(String id, SeededWorkflow workflow, String triggerType, int createdAtMinute,
+                                 UnaryOperator<Execution> ending) {
+        executions.save(ending.apply(new Execution(
+                new ExecutionId(UUID.fromString(id)), workflow.id(), workflow.revisionId(), ExecutionState.CREATED,
                 triggerType, null, Map.of(), Map.of(), null, null, null,
-                T0.plus(Duration.ofMinutes(createdAtMinute)), null));
+                T0.plus(Duration.ofMinutes(createdAtMinute)), null, null)));
         return id;
     }
 
     private List<String> listIds(String query) {
         return list(query).stream().map(item -> item.get("id").asString()).toList();
+    }
+
+    private Map<String, JsonNode> listById(String query) {
+        return list(query).stream().collect(Collectors.toMap(item -> item.get("id").asString(), item -> item));
     }
 
     private List<JsonNode> list(String query) {

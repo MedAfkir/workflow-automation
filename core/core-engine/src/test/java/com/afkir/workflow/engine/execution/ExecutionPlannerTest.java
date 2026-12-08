@@ -4,6 +4,7 @@ import com.afkir.workflow.domain.execution.Attempt;
 import com.afkir.workflow.domain.execution.AttemptState;
 import com.afkir.workflow.domain.execution.ChildTask;
 import com.afkir.workflow.domain.execution.Execution;
+import com.afkir.workflow.domain.execution.FailureCause;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunState;
 import com.afkir.workflow.domain.task.ErrorHandling;
@@ -115,9 +116,41 @@ class ExecutionPlannerTest {
         planner.record(slow, succeeded(Map.of()));
 
         assertThat(planner.ready()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task broken failed: it broke", cause("broken", 1, 1)));
         assertThat(taskRuns.onlyRun("broken").state()).isEqualTo(TaskRunState.FAILED);
         assertThat(taskRuns.onlyRun("broken").errorCode()).isEqualTo("BOOM");
+    }
+
+    @Test
+    void shouldNameTheTaskRunWhoseFailureFailsTheExecutionWithItsLastAttemptOutOfTheMaximum() {
+        var planner = open(revision(retrying(task("fetch_billing"), 3)));
+        planner.record(planner.start(stepFor(planner, "fetch_billing")), retryableFailure("HTTP_500", "first"));
+        now = NOON.plusMillis(50);
+        planner.record(planner.start(stepFor(planner, "fetch_billing")), retryableFailure("HTTP_500", "second"));
+        now = NOON.plusMillis(100);
+
+        planner.record(planner.start(stepFor(planner, "fetch_billing")), retryableFailure("HTTP_500", "third"));
+
+        assertThat(planner.verdict()).isEqualTo(
+                new Verdict.Failed("Task fetch_billing failed: third", cause("fetch_billing", 3, 3)));
+    }
+
+    @Test
+    void shouldNameTheFirstTaskRunToFailForGoodWhenSeveralFailUnderContinue() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null,
+                retrying(dependingOn(task("fetch_billing")), 2),
+                dependingOn(task("fetch_crm"))));
+        var billing = planner.start(stepFor(planner, "fetch_billing"));
+        var crm = planner.start(stepFor(planner, "fetch_crm"));
+        planner.record(billing, retryableFailure("HTTP_500", "first"));
+        planner.record(crm, failed("HTTP_500", "it broke"));
+        now = NOON.plusMillis(50);
+
+        planner.record(planner.start(stepFor(planner, "fetch_billing")), retryableFailure("HTTP_500", "second"));
+
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("fetch_crm", 1, 1)));
     }
 
     @Test
@@ -170,7 +203,8 @@ class ExecutionPlannerTest {
         planner.record(planner.start(stepFor(planner, "after_other")), succeeded(Map.of()));
 
         assertThat(planner.ready()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("broken", 1, 1)));
         assertThat(List.of(taskRuns.onlyRun("after_broken"), taskRuns.onlyRun("after_after_broken")))
                 .allSatisfy(skipped -> {
                     assertThat(skipped.state()).isEqualTo(TaskRunState.SKIPPED);
@@ -229,7 +263,8 @@ class ExecutionPlannerTest {
         assertThat(taskRun.errorCode()).isEqualTo("UNEXPECTED_ERROR");
         assertThat(taskRun.errorMessage()).isEqualTo("IllegalStateException: kaput");
         assertThat(planner.verdict())
-                .isEqualTo(new Verdict.Failed("Task crashing failed: IllegalStateException: kaput"));
+                .isEqualTo(new Verdict.Failed("Task crashing failed: IllegalStateException: kaput",
+                        cause("crashing", 1, 1)));
     }
 
     @Test
@@ -361,7 +396,8 @@ class ExecutionPlannerTest {
         planner.record(waiting, new Outcome.WaitUntil(NOON));
         planner.record(broken, failed("BOOM", "it broke"));
 
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task broken failed: it broke", cause("broken", 1, 1)));
     }
 
     @Test
@@ -487,7 +523,8 @@ class ExecutionPlannerTest {
         assertThat(broken.state()).isEqualTo(TaskRunState.FAILED);
         assertThat(broken.attempts()).extracting(Attempt::state).containsExactly(AttemptState.FAILED);
         assertThat(planner.nextWake()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("broken", 1, 3)));
     }
 
     @Test
@@ -620,7 +657,8 @@ class ExecutionPlannerTest {
                 .extracting(Attempt::number, Attempt::state, Attempt::errorCode)
                 .containsExactly(tuple(1, AttemptState.FAILED, "FLAKY"));
         assertThat(planner.nextWake()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task broken failed: it broke", cause("broken", 1, 1)));
     }
 
     @Test
@@ -758,7 +796,8 @@ class ExecutionPlannerTest {
         var planner = open(revision, execution, List.of(broken, other));
 
         assertThat(planner.ready()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("broken", 1, 1)));
         assertThat(taskRuns.onlyRun("broken")).isEqualTo(broken);
     }
 
@@ -792,7 +831,45 @@ class ExecutionPlannerTest {
         var planner = open(revision, execution, List.of(broken));
 
         assertThat(planner.ready()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task broken failed: it broke", cause("broken", 1, 1)));
+    }
+
+    @Test
+    void shouldNeverNameACancelledTaskRunWhenTheExecutionResumesAfterFailFastTripped() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("slow")),
+                dependingOn(task("broken")));
+        var execution = execution(revision);
+        var slow = taskRuns.save(startedRun(execution, "slow", 1).cancelled("Cancelled: Task broken failed: it broke"));
+        var broken = taskRuns.save(startedRun(execution, "broken", 2).failed("BOOM", "it broke"));
+
+        var planner = open(revision, execution, List.of(slow, broken));
+
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task broken failed: it broke", cause("broken", 1, 1)));
+    }
+
+    @Test
+    void shouldNameTheChildWhoseErrorAForEachTookWhenTheForEachFailedBeforeTheExecutionResumed() {
+        var revision = revision(ErrorHandling.CONTINUE, null,
+                task("charge_all"),
+                dependingOn(task("cool_down")));
+        var execution = execution(revision);
+        var chargeAll = startedRun(execution, "charge_all", 1);
+        var rows = List.of(
+                taskRuns.save(chargeAll.failed("HTTP_402", "Child charge of Iteration 1 failed: card declined")),
+                taskRuns.save(forEachChildRun(execution, chargeAll, "charge", 0, 2, "acme")
+                        .started().succeeded(Map.of())),
+                taskRuns.save(forEachChildRun(execution, chargeAll, "charge", 1, 3, "globex")
+                        .started().failed("HTTP_402", "card declined")),
+                taskRuns.save(waitingRun(execution, "cool_down", 4, NOON.toString())));
+
+        var planner = open(revision, execution, rows);
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("charge", 1, 1)));
     }
 
     @Test
@@ -839,7 +916,8 @@ class ExecutionPlannerTest {
                 .containsExactly(tuple(1, AttemptState.FAILED, "WORKER_LOST"));
         assertThat(planner.ready()).isEmpty();
         assertThat(planner.nextWake()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("lost", 1, 1)));
     }
 
     @Test
@@ -895,7 +973,8 @@ class ExecutionPlannerTest {
         assertThat(planner.ready()).isEmpty();
         assertThat(planner.nextWake()).isEmpty();
         assertThat(planner.verdict()).isEqualTo(
-                new Verdict.Failed("Task lost failed: Task run was running on a worker that stopped"));
+                new Verdict.Failed("Task lost failed: Task run was running on a worker that stopped",
+                        cause("lost", 1, 1)));
     }
 
     @Test
@@ -1061,7 +1140,8 @@ class ExecutionPlannerTest {
         assertThat(loop.errorCode()).isEqualTo("BOOM");
         assertThat(loop.errorMessage()).isEqualTo("Child fetch of Iteration 0 failed: it broke");
         assertThat(taskRuns.onlyRun("after_loop").state()).isEqualTo(TaskRunState.SKIPPED);
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("fetch", 1, 1)));
     }
 
     @Test
@@ -1130,7 +1210,20 @@ class ExecutionPlannerTest {
         assertThat(loop.errorMessage()).isEqualTo("Child fetch of Iteration 1 failed: it broke");
         assertThat(taskRuns.onlyRun("after_loop").state()).isEqualTo(TaskRunState.SKIPPED);
         assertThat(planner.verdict())
-                .isEqualTo(new Verdict.Failed("Task loop failed: Child fetch of Iteration 1 failed: it broke"));
+                .isEqualTo(new Verdict.Failed("Task loop failed: Child fetch of Iteration 1 failed: it broke",
+                        cause("fetch", 1, 1)));
+    }
+
+    @Test
+    void shouldNameAFailingChildTaskRunWithItsOwnTaskIdAndASingleAttempt() {
+        var planner = open(revision(task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a"), retrying(task("fetch"), 3)));
+
+        planner.record(planner.start(childStepFor(planner, "fetch", 0)), retryableFailure("HTTP_500", "it broke"));
+
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed(
+                "Task loop failed: Child fetch of Iteration 0 failed: it broke", cause("fetch", 1, 1)));
     }
 
     @Test
@@ -1147,7 +1240,8 @@ class ExecutionPlannerTest {
         assertThat(taskRuns.onlyRun("outer").errorMessage())
                 .isEqualTo("Child inner of Iteration 0 failed: Child log_item of Iteration 0 failed: it broke");
         assertThat(planner.verdict()).isEqualTo(new Verdict.Failed(
-                "Task outer failed: Child inner of Iteration 0 failed: Child log_item of Iteration 0 failed: it broke"));
+                "Task outer failed: Child inner of Iteration 0 failed: Child log_item of Iteration 0 failed: it broke",
+                cause("log_item", 1, 1)));
     }
 
     @Test
@@ -1335,7 +1429,8 @@ class ExecutionPlannerTest {
         assertThat(loop.state()).isEqualTo(TaskRunState.FAILED);
         assertThat(loop.errorCode()).isEqualTo("CANCELLED");
         assertThat(loop.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task broken failed: it broke", cause("broken", 1, 1)));
     }
 
     @Test
@@ -1431,7 +1526,8 @@ class ExecutionPlannerTest {
         assertThat(loop.state()).isEqualTo(TaskRunState.FAILED);
         assertThat(loop.errorCode()).isEqualTo("CANCELLED");
         assertThat(planner.nextWake()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task broken failed: it broke", cause("broken", 1, 1)));
     }
 
     @Test
@@ -1534,7 +1630,8 @@ class ExecutionPlannerTest {
         assertThat(ended.errorCode()).isEqualTo("WORKER_LOST");
         assertThat(ended.errorMessage())
                 .isEqualTo("Child fetch of Iteration 0 failed: Task run was running on a worker that stopped");
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("One or more tasks failed", cause("fetch", 1, 1)));
     }
 
     @Test
@@ -1721,6 +1818,10 @@ class ExecutionPlannerTest {
         var planner = new ExecutionPlanner(taskRuns, TaskRunSequence.after(rows), () -> now);
         planner.open(execution, revision, rows);
         return planner;
+    }
+
+    private static FailureCause cause(String taskId, int attempt, int maxAttempts) {
+        return new FailureCause(new TaskId(taskId), attempt, maxAttempts);
     }
 
     private static Outcome succeeded(Map<String, Object> outputs) {

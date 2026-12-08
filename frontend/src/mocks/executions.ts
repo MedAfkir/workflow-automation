@@ -19,6 +19,7 @@ export const mockExecution: Execution = {
   startedAt,
   endedAt: null,
   createdAt: startedAt,
+  failureCause: null,
   waitUntil: null,
   taskRuns: [
     {
@@ -184,6 +185,7 @@ function makeExec(opts: {
     startedAt,
     endedAt,
     createdAt: startedAt,
+    failureCause: null,
     waitUntil: null,
     taskRuns: Array.from(
       {

@@ -5,6 +5,8 @@ import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
 import com.afkir.workflow.domain.execution.ExecutionSearch;
 import com.afkir.workflow.domain.execution.ExecutionState;
+import com.afkir.workflow.domain.execution.FailureCause;
+import com.afkir.workflow.domain.task.TaskId;
 import com.afkir.workflow.domain.workflow.WorkflowId;
 import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Component;
@@ -50,6 +52,10 @@ public class ExecutionRepositoryAdapter implements ExecutionRepository {
         entity.setEndedAt(exec.endedAt());
         if (entity.getCreatedAt() == null) entity.setCreatedAt(exec.createdAt());
         entity.setWaitUntil(exec.waitUntil());
+        var cause = exec.failureCause();
+        entity.setFailureTaskId(cause == null ? null : cause.taskId().value());
+        entity.setFailureAttempt(cause == null ? null : cause.attempt());
+        entity.setFailureMaxAttempts(cause == null ? null : cause.maxAttempts());
         
         var saved = jpa.save(entity);
         return toDomain(saved);
@@ -134,9 +140,16 @@ public class ExecutionRepositoryAdapter implements ExecutionRepository {
                 e.getStartedAt(),
                 e.getEndedAt(),
                 e.getCreatedAt(),
-                e.getWaitUntil()
+                e.getWaitUntil(),
+                failureCauseOf(e)
                 
         );
+    }
+
+    private static FailureCause failureCauseOf(ExecutionEntity e) {
+        return e.getFailureTaskId() == null
+                ? null
+                : new FailureCause(new TaskId(e.getFailureTaskId()), e.getFailureAttempt(), e.getFailureMaxAttempts());
     }
 
     @SuppressWarnings("unchecked")

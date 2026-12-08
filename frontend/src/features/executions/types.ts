@@ -6,6 +6,13 @@ export type TriggerType = 'MANUAL' | 'SCHEDULE' | 'WEBHOOK';
 
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 
+/** The Task run whose failure ended a FAILED Execution, as the list API reports it. */
+export interface FailureCause {
+  taskId: string;
+  attempt: number;
+  maxAttempts: number;
+}
+
 export interface ExecutionSummary {
   id: string;
   workflowId: string;
@@ -19,6 +26,7 @@ export interface ExecutionSummary {
   startedAt: string | null;
   endedAt: string | null;
   createdAt: string;
+  failureCause: FailureCause | null;
 }
 
 export interface Execution extends ExecutionSummary {
