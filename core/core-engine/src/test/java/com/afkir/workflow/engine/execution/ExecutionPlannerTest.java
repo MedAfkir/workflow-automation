@@ -639,6 +639,43 @@ class ExecutionPlannerTest {
     }
 
     @Test
+    void shouldCancelAWaitingTaskRunWhenFailFastTrips() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("wait")),
+                dependingOn(task("broken"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(planner.start(stepFor(planner, "wait")), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        var cancelled = taskRuns.onlyRun("wait");
+        assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+        assertThat(cancelled.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
+        assertThat(cancelled.attempts())
+                .extracting(Attempt::number, Attempt::state)
+                .containsExactly(tuple(1, AttemptState.SUCCESS));
+        assertThat(planner.nextWake()).isEmpty();
+    }
+
+    @Test
+    void shouldCancelATaskRunThatWaitsAfterFailFastTripped() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("wait")),
+                dependingOn(task("broken"))));
+        var wait = planner.start(stepFor(planner, "wait"));
+        planner.record(planner.start(stepFor(planner, "broken")), failed("BOOM", "it broke"));
+
+        planner.record(wait, new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        var cancelled = taskRuns.onlyRun("wait");
+        assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+        assertThat(cancelled.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
+        assertThat(planner.nextWake()).isEmpty();
+    }
+
+    @Test
     void shouldCancelRatherThanRetryATaskRunWhoseAttemptFailsAfterFailFastTripped() {
         var planner = open(revision(ErrorHandling.FAIL_FAST, null,
                 retrying(dependingOn(task("flaky")), 2),
@@ -1145,20 +1182,136 @@ class ExecutionPlannerTest {
     }
 
     @Test
-    void shouldFailAChildTaskRunThatWaitsAndSkipTheRestOfItsBranch() {
-        var planner = open(revision(ErrorHandling.CONTINUE, null, task("check")));
+    void shouldHoldBackOnlyTheLaterChildrenOfItsIterationWhileAChildTaskRunWaits() {
+        var planner = open(revision(task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a", "b", "c"), task("pause"), task("log_item")));
+        planner.record(planner.start(childStepFor(planner, "pause", 0)), succeeded(Map.of()));
+        planner.record(planner.start(childStepFor(planner, "log_item", 0)), succeeded(Map.of("message", "a")));
+
+        planner.record(planner.start(childStepFor(planner, "pause", 1)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        assertThat(childSteps(planner.ready())).containsExactly("pause/2");
+        planner.record(planner.start(childStepFor(planner, "pause", 2)), succeeded(Map.of()));
+        planner.record(planner.start(childStepFor(planner, "log_item", 2)), succeeded(Map.of("message", "c")));
+        assertThat(planner.ready()).isEmpty();
+        assertThat(taskRuns.childRuns())
+                .extracting(child -> child.taskId().value(), TaskRun::iteration, TaskRun::state)
+                .containsExactly(
+                        tuple("pause", 0, TaskRunState.SUCCESS),
+                        tuple("log_item", 0, TaskRunState.SUCCESS),
+                        tuple("pause", 1, TaskRunState.WAITING),
+                        tuple("log_item", 1, TaskRunState.PENDING),
+                        tuple("pause", 2, TaskRunState.SUCCESS),
+                        tuple("log_item", 2, TaskRunState.SUCCESS));
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.RUNNING);
+
+        now = NOON.plusSeconds(60);
+        planner.record(planner.start(childStepFor(planner, "log_item", 1)), succeeded(Map.of("message", "b")));
+
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(loop.outputs()).isEqualTo(Map.of(
+                "pause", List.of(Map.of(), Map.of("until", "2026-12-05T12:01:00Z"), Map.of()),
+                "log_item", List.of(Map.of("message", "a"), Map.of("message", "b"), Map.of("message", "c"))));
+    }
+
+    @Test
+    void shouldKeepAtMostItsConcurrencyOfIterationsOfAForEachInFlightWhenAWaitingChildTaskRunWakes() {
+        var planner = open(revision(task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a", "b"), task("pause"), task("log_item")));
+        planner.record(planner.start(childStepFor(planner, "pause", 0)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+        var pauseB = planner.start(childStepFor(planner, "pause", 1));
+
+        now = NOON.plusSeconds(60);
+
+        assertThat(planner.ready()).isEmpty();
+        planner.record(pauseB, succeeded(Map.of()));
+        assertThat(childSteps(planner.ready())).containsExactly("log_item/0");
+    }
+
+    @Test
+    void shouldStartAnotherIterationWhileEverythingNestedUnderTheFirstWaits() {
+        var planner = open(revision(task("regions")));
+        planner.record(planner.start(stepFor(planner, "regions")),
+                forEach(1, List.of("eu", "us"), task("countries")));
+        planner.record(planner.start(childStepFor(planner, "countries", 0)),
+                forEach(1, List.of("fr"), task("orders")));
+        planner.record(planner.start(childStepFor(planner, "orders", 0)),
+                forEach(1, List.of("order-1"), task("pause"), task("notify")));
+
+        planner.record(planner.start(childStepFor(planner, "pause", 0)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        assertThat(childSteps(planner.ready())).containsExactly("countries/1");
+    }
+
+    @Test
+    void shouldKeepAnIterationInFlightWhileTheChildrenOfItsNestedForEachAreAboutToStart() {
+        var planner = open(revision(task("regions")));
+        planner.record(planner.start(stepFor(planner, "regions")),
+                forEach(1, List.of("eu", "us"), task("orders")));
+
+        planner.record(planner.start(childStepFor(planner, "orders", 0)),
+                forEach(1, List.of("order-1"), task("notify")));
+
+        assertThat(childSteps(planner.ready())).containsExactly("notify/0");
+    }
+
+    @Test
+    void shouldHoldBackTheRestOfItsBranchAndNothingOutsideItWhileAChildTaskRunWaits() {
+        var planner = open(revision(task("check"), task("after_check"), dependingOn(task("other"))));
         planner.record(planner.start(stepFor(planner, "check")), branch(task("pause"), task("log")));
 
         planner.record(planner.start(childStepFor(planner, "pause", null)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
 
-        assertThat(taskRuns.childRuns())
-                .extracting(TaskRun::state, TaskRun::errorCode)
-                .containsExactly(tuple(TaskRunState.FAILED, "WAIT_IN_PARALLEL_CHILD"), tuple(TaskRunState.SKIPPED, null));
-        var check = taskRuns.onlyRun("check");
-        assertThat(check.state()).isEqualTo(TaskRunState.FAILED);
-        assertThat(check.errorCode()).isEqualTo("WAIT_IN_PARALLEL_CHILD");
-        assertThat(planner.nextWake()).isEmpty();
-        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+        assertThat(taskIds(planner.ready())).containsExactly("other");
+        planner.record(planner.start(stepFor(planner, "other")), succeeded(Map.of()));
+        assertThat(planner.ready()).isEmpty();
+        assertThat(taskRuns.onlyRun("check").state()).isEqualTo(TaskRunState.RUNNING);
+
+        now = NOON.plusSeconds(60);
+        planner.record(planner.start(childStepFor(planner, "log", null)), succeeded(Map.of()));
+
+        assertThat(taskRuns.onlyRun("check").outputs())
+                .isEqualTo(Map.of("pause", Map.of("until", "2026-12-05T12:01:00Z"), "log", Map.of()));
+        assertThat(taskIds(planner.ready())).containsExactly("after_check");
+    }
+
+    @Test
+    void shouldSuspendWithItsParentRunningWhenNothingButAWaitingChildTaskRunIsLeft() {
+        var planner = open(revision(task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a"), task("pause"), task("log_item")));
+
+        planner.record(planner.start(childStepFor(planner, "pause", 0)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Suspended(NOON.plusSeconds(60)));
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.RUNNING);
+        assertThat(taskRuns.onlyRun("pause").state()).isEqualTo(TaskRunState.WAITING);
+    }
+
+    @Test
+    void shouldFinishTheIterationOfAWaitingChildTaskRunOnceItIsDueAfterTheExecutionResumes() {
+        var revision = revision(task("loop"));
+        var execution = execution(revision);
+        var loop = taskRuns.save(startedRun(execution, "loop", 1));
+        var rows = List.of(loop,
+                taskRuns.save(forEachChildRun(execution, loop, "pause", 0, 2, "a").started()
+                        .waiting(Map.of("until", "2026-12-05T12:01:00Z"))),
+                taskRuns.save(forEachChildRun(execution, loop, "log_item", 0, 3, "a")));
+
+        var planner = open(revision, execution, rows);
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Suspended(NOON.plusSeconds(60)));
+        now = NOON.plusSeconds(60);
+        planner.record(planner.start(childStepFor(planner, "log_item", 0)), succeeded(Map.of("message", "a")));
+
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Succeeded(Map.of("loop", Map.of(
+                "pause", List.of(Map.of("until", "2026-12-05T12:01:00Z")),
+                "log_item", List.of(Map.of("message", "a"))))));
     }
 
     @Test
@@ -1252,8 +1405,33 @@ class ExecutionPlannerTest {
         assertThat(cancelled.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
         assertThat(cancelled.attempts())
                 .extracting(Attempt::state, Attempt::errorCode)
-                .containsExactly(tuple(AttemptState.FAILED, "WAIT_IN_PARALLEL_CHILD"));
+                .containsExactly(tuple(AttemptState.FAILED, "CANCELLED"));
         assertThat(taskRuns.onlyRun("check").errorCode()).isEqualTo("CANCELLED");
+        assertThat(planner.nextWake()).isEmpty();
+    }
+
+    @Test
+    void shouldCancelAWaitingChildTaskRunAndThenItsParentWhenFailFastTrips() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("loop")),
+                dependingOn(task("broken"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a"), task("pause"), task("log_item")));
+        planner.record(planner.start(childStepFor(planner, "pause", 0)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(taskRuns.childRuns())
+                .extracting(TaskRun::state, TaskRun::errorCode, TaskRun::errorMessage)
+                .containsExactly(
+                        tuple(TaskRunState.FAILED, "CANCELLED", "Cancelled: Task broken failed: it broke"),
+                        tuple(TaskRunState.SKIPPED, null, null));
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(loop.errorCode()).isEqualTo("CANCELLED");
+        assertThat(planner.nextWake()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
     }
 
     @Test

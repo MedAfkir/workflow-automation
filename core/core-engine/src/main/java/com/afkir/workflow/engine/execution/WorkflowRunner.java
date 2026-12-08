@@ -105,7 +105,7 @@ public class WorkflowRunner {
         var completions = new LinkedBlockingQueue<Completion>();
         var inFlight = new HashMap<UUID, StartedTaskRun>();
         try (var scope = StructuredTaskScope.open(
-                new FailFastJoiner(planner, cancellation),
+                new FailFastJoiner(cancellation),
                 cfg -> cfg.withName("execution-task-runs")
                           .withThreadFactory(Thread.ofVirtual().factory()))) {
             try {
@@ -141,10 +141,6 @@ public class WorkflowRunner {
                     if (completion != null) {
                         inFlight.remove(completion.started().taskRun().id());
                         planner.record(completion.started(), completion.outcome());
-                        // FAIL_FAST can trip on an outcome that does not trip it by itself, such
-                        // as a Child task run's Wait, recorded as a failure. The Joiner only sees
-                        // the trip when a fork asks it, so this one does.
-                        if (planner.failFastTripped() && !scope.isCancelled()) scope.fork(() -> null);
                     }
                 }
             } catch (InterruptedException e) {
@@ -172,19 +168,10 @@ public class WorkflowRunner {
     // Cancels the scope once FAIL_FAST trips. Once the lease is lost or a Kill is requested, the
     // Task runs in flight are awaited as before, not interrupted.
     private static final class FailFastJoiner implements Joiner<Completion, Void> {
-        private final ExecutionPlanner planner;
         private final CancellationToken cancellation;
 
-        FailFastJoiner(ExecutionPlanner planner, CancellationToken cancellation) {
-            this.planner = planner;
+        FailFastJoiner(CancellationToken cancellation) {
             this.cancellation = cancellation;
-        }
-
-        // Called by fork(), which only the runner thread may call, so it may read the planner.
-        @Override
-        public boolean onFork(Subtask<Completion> forked) {
-            Joiner.super.onFork(forked);
-            return !cancellation.isCancelled() && planner.failFastTripped();
         }
 
         // Called on the worker that completed, so it reads only the immutable snapshot.
