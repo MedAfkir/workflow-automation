@@ -9,8 +9,12 @@ export function formatDuration(ms: number): string {
 }
 
 export function formatLogTimestamp(d: Date): string {
-  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+  return `${formatClockTime(d)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+}
+
+export function formatClockTime(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function shortId(id: string): string {

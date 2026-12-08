@@ -128,6 +128,13 @@ fake timers on:
 - `waitFor`, `findBy*` and `user` move the fake clock while they wait, so they work unchanged.
   Testing Library only knows how to do that under Jest: `src/test/setup.ts` gives it a
   `jest.advanceTimersByTime` that moves Vitest's clock.
+- To read a state set by the last thing that fell due, move the clock inside `act`:
+  `await act(() => vi.advanceTimersByTimeAsync(5_000))`. React's scheduler keeps the real timers it
+  found when it loaded, so without `act` the last update may not be on screen yet.
+- An answer to a refresh lands a millisecond after the tick that sent it. Check between ticks: the
+  freshness tests open the list, then let 500 ms pass before counting in steps of 5s.
+- `hidePage()`, `showPage()` and `blurPage()` (`src/test/pageVisibility.ts`) change what the page
+  reports about its visibility and focus, then fire the matching event.
 
 ## Project layout
 
@@ -149,11 +156,11 @@ src/
     api/                fetch client, ApiError
     ui/                 Button, Badge, Kbd, PageHeader, Toolbar, ChipGroup, SearchField, Table, States
     filter/             filter query language and FilterInput
-    hooks/              useHotkeys, useRovingFocus, useFocusTrap
+    hooks/              useHotkeys, useRovingFocus, useFocusTrap, useRefreshingQuery
     lib/                cn, formatters, env flags
   mocks/                demo data, only used when VITE_DEMO=true
   styles/               Tailwind entry, design tokens, React Flow overrides
-  test/                 page-test setup: renderApp, fakeApi, jsdom setup
+  test/                 page-test setup: renderApp, fakeApi, pageVisibility, jsdom setup
 ```
 
 Features: `executions`, `workflows`, `editor`, `namespaces`, `plugins`, `secrets`, `landing`.
@@ -184,6 +191,10 @@ Features: `executions`, `workflows`, `editor`, `namespaces`, `plugins`, `secrets
 - Writes go through `useMutation` hooks that invalidate the affected keys; no manual `refetch()`.
 - Live data polls through `refetchInterval`: the executions list every 5s, an execution detail
   every 2s while it is `CREATED` or `RUNNING` (the dispatcher's own poll interval), then stops.
+- The Executions list page loads through `useRefreshingQuery` (`src/shared/hooks`): a refresh
+  every 5s, paused only while the page is hidden, one at once when it is shown again, no retry, a
+  5s timeout per request, and a freshness state (up to date, updating, stale since) for the page
+  to show.
 - Pages show real errors with `ErrorState`. Mock data only exists in demo mode.
 
 ### Styling

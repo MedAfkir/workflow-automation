@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 
 import { isExecutionLive } from '@/features/executions/lib/state';
+import { useRefreshingQuery } from '@/shared/hooks/useRefreshingQuery';
 
 import { type ExecutionsQuery, fetchExecution, fetchExecutions } from './api';
 
@@ -20,6 +21,10 @@ export function useExecutions(query: ExecutionsQuery = {}) {
     refetchInterval: 5_000,
     refetchIntervalInBackground: false,
   });
+}
+
+export function useExecutionsList(query: ExecutionsQuery) {
+  return useRefreshingQuery(executionKeys.list(query), (signal) => fetchExecutions(query, signal));
 }
 
 export function useExecution(id: string | undefined) {
