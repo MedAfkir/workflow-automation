@@ -31,6 +31,7 @@ const config: Config = {
           accent: token('cmd-accent'),
           'accent-dim': token('cmd-accent-dim'),
           'fail-wash': token('cmd-fail-wash'),
+          'fail-wash-hover': token('cmd-fail-wash-hover'),
         },
         run: {
           created: token('run-created'),
