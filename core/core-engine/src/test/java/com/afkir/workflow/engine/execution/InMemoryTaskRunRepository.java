@@ -3,6 +3,7 @@ package com.afkir.workflow.engine.execution;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunRepository;
+import com.afkir.workflow.domain.execution.TaskRunState;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -13,9 +14,28 @@ import java.util.UUID;
 final class InMemoryTaskRunRepository implements TaskRunRepository {
 
     private final Map<UUID, TaskRun> store = new LinkedHashMap<>();
+    private String stopWorkerOnEnding;
+
+    static final class WorkerStopped extends RuntimeException {
+        WorkerStopped(String taskId) {
+            super("Worker stopped before it saved how the Task run of " + taskId + " ended");
+        }
+    }
+
+    /**
+     * Makes the next save that ends the Task run of {@code taskId} throw {@link WorkerStopped}
+     * instead, so that the Task run stays RUNNING as a worker that stops leaves it.
+     */
+    synchronized void stopWorkerOnEnding(String taskId) {
+        stopWorkerOnEnding = taskId;
+    }
 
     @Override
     public synchronized TaskRun save(TaskRun taskRun) {
+        if (taskRun.taskId().value().equals(stopWorkerOnEnding) && taskRun.state() != TaskRunState.RUNNING) {
+            stopWorkerOnEnding = null;
+            throw new WorkerStopped(taskRun.taskId().value());
+        }
         store.put(taskRun.id(), taskRun);
         return taskRun;
     }

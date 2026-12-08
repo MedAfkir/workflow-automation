@@ -25,10 +25,11 @@ import java.util.stream.Stream;
  * Keeps the record of the root Task runs of one Execution and works out what runs next and
  * how the Execution ends. It writes every root Task run it starts: RUNNING in
  * {@link #start}, how its Attempt ended in {@link #record}, and, for a Waiting one, SUCCESS
- * in {@link #ready} once its wake time has been reached. When an Attempt fails and the Task's
- * retry policy allows another, {@link #record} plans the next Attempt of the same Task run,
- * which {@link #ready} offers again once its earliest start time has been reached. It reads
- * the time from the given {@link InstantSource} only.
+ * in {@link #ready} once its wake time has been reached. In {@link #open} it ends the Attempt
+ * of a Task run that a stopped worker left RUNNING. When an Attempt fails and the Task's retry
+ * policy allows another, it plans the next Attempt of the same Task run, which {@link #ready}
+ * offers again once its earliest start time has been reached. It reads the time from the
+ * given {@link InstantSource} only.
  *
  * <p>Not thread-safe: one instance serves one call to the runner and is confined to the
  * runner thread. Call {@link #open} once before anything else. Workers only ever see the
@@ -38,7 +39,10 @@ public final class ExecutionPlanner {
 
     private static final Logger log = LoggerFactory.getLogger(ExecutionPlanner.class);
 
-    private enum State { PENDING, RUNNING, SUCCEEDED, FAILED, WAITING }
+    private static final String WORKER_LOST = "WORKER_LOST";
+    private static final String WORKER_LOST_MESSAGE = "Task run was running on a worker that stopped";
+
+    private enum State { PENDING, RUNNING, SUCCEEDED, FAILED, SKIPPED, WAITING }
 
     private record WaitingTaskRun(TaskRun taskRun, Instant until) {}
 
@@ -65,13 +69,18 @@ public final class ExecutionPlanner {
     }
 
     /**
-     * Builds the DAG of the revision's Tasks and takes up the Task runs already saved for
-     * the Execution: a SUCCESS Task run never runs again and its outputs feed its
-     * dependents; a Waiting one keeps holding back its dependents until the wake time in its
-     * outputs ({@code until}), and {@link #ready()} saves it as SUCCESS once that time has been
-     * reached. A Waiting Task run without {@code until} is due at once. A RUNNING one whose
-     * next Attempt is planned starts that Attempt once its earliest start time is reached. Any
-     * other Task runs again.
+     * Builds the DAG of the revision's Tasks and takes up, for each Task, the latest root Task
+     * run already saved for the Execution. A SUCCESS, FAILED or SKIPPED Task run is final and
+     * never runs again:
+     * a SUCCESS one's outputs feed its dependents, and a FAILED one counts as when it failed, so
+     * under FAIL_FAST it stops anything new from starting unless its Task allows failure. A
+     * Waiting one keeps holding back its dependents until the wake time in its outputs
+     * ({@code until}), and {@link #ready()} saves it as SUCCESS once that time has been reached;
+     * without {@code until} it is due at once. A RUNNING one whose next Attempt is planned
+     * starts that Attempt once its earliest start time is reached. Any other RUNNING one was
+     * left by a worker that stopped: its Attempt is saved as FAILED with code
+     * {@code WORKER_LOST}, a retryable failure, so the Task's retry policy applies as in
+     * {@link #record}. Child task runs and PENDING Task runs are ignored.
      */
     public void open(Execution execution, WorkflowRevision revision, List<TaskRun> rows) {
         this.execution = execution;
@@ -83,16 +92,32 @@ public final class ExecutionPlanner {
             states.put(task.id(), State.PENDING);
             previous = task.id();
         }
+        // Before Attempts, a retry was a Task run of its own: a Task may have several, and the
+        // latest says where it stands.
+        var latest = new LinkedHashMap<TaskId, TaskRun>();
         for (var row : rows) {
-            if (!row.isRoot() || !states.containsKey(row.taskId())) continue;
-            switch (row.state()) {
-                case SUCCESS -> succeed(row);
-                case WAITING -> holdBack(row, wakeTimeOf(row));
-                case RUNNING -> row.plannedAttempt().ifPresent(
-                        planned -> holdBackUntilDue(row, planned.earliestStartAt()));
-                default -> { }
+            if (row.isRoot() && states.containsKey(row.taskId())) {
+                latest.merge(row.taskId(), row, (kept, other) -> other.sequence() > kept.sequence() ? other : kept);
             }
         }
+        var failed = new ArrayList<TaskRun>();
+        var leftRunning = new ArrayList<TaskRun>();
+        for (var row : latest.values()) {
+            switch (row.state()) {
+                case SUCCESS -> succeed(row);
+                case FAILED -> failed.add(row);
+                case SKIPPED -> states.put(row.taskId(), State.SKIPPED);
+                case WAITING -> holdBack(row, wakeTimeOf(row));
+                case RUNNING -> row.plannedAttempt().ifPresentOrElse(
+                        planned -> holdBackUntilDue(row, planned.earliestStartAt()),
+                        () -> leftRunning.add(row));
+                case PENDING -> { }
+            }
+        }
+        // Settled once every planned Attempt is known, so that tripping FAIL_FAST cancels them
+        // all; FAILED ones first, so that FAIL_FAST names a Task that failed, not a lost worker.
+        failed.forEach(row -> fail(taskOf(row.taskId()), row));
+        leftRunning.forEach(this::closeAsWorkerLost);
     }
 
     /**
@@ -145,36 +170,46 @@ public final class ExecutionPlanner {
     public void record(StartedTaskRun started, Outcome outcome) {
         var task = started.task();
         switch (outcome) {
-            case Outcome.Failed failed when hasAttemptsLeft(task, started.taskRun(), failed) ->
-                    planNextAttempt(task, started.taskRun(), failed);
+            case Outcome.Failed failed when failed.retryable() && hasAttemptsLeft(task, started.taskRun()) ->
+                    planNextAttempt(task, started.taskRun().withInputs(failed.resolvedInputs())
+                            .attemptFailed(failed.code(), failed.message()));
             case Outcome.Succeeded _ -> succeed(taskRuns.save(outcome.endedOn(started.taskRun())));
-            case Outcome.Failed _, Outcome.Crashed _ -> {
-                var ended = taskRuns.save(outcome.endedOn(started.taskRun()));
-                states.put(task.id(), State.FAILED);
-                if (revision.definition().errorHandling() == ErrorHandling.FAIL_FAST
-                        && !task.allowFailure()
-                        && failFastReason == null) {
-                    failFastReason = "Task " + task.id().value() + " failed: " + ended.errorMessage();
-                    cancelPlannedAttempts();
-                }
-            }
+            case Outcome.Failed _, Outcome.Crashed _ -> fail(task, taskRuns.save(outcome.endedOn(started.taskRun())));
             case Outcome.WaitUntil wait -> holdBack(taskRuns.save(outcome.endedOn(started.taskRun())), wait.until());
         }
     }
 
+    private void fail(TaskDefinition task, TaskRun failed) {
+        states.put(task.id(), State.FAILED);
+        if (revision.definition().errorHandling() == ErrorHandling.FAIL_FAST
+                && !task.allowFailure()
+                && failFastReason == null) {
+            failFastReason = "Task " + task.id().value() + " failed: " + failed.errorMessage();
+            cancelPlannedAttempts();
+        }
+    }
+
+    private void closeAsWorkerLost(TaskRun leftRunning) {
+        log.warn("Task {} Attempt {} was running on a worker that stopped",
+                leftRunning.taskId().value(), leftRunning.latestAttemptNumber());
+        var task = taskOf(leftRunning.taskId());
+        if (hasAttemptsLeft(task, leftRunning)) {
+            planNextAttempt(task, leftRunning.attemptFailed(WORKER_LOST, WORKER_LOST_MESSAGE));
+        } else {
+            fail(task, taskRuns.save(leftRunning.failed(WORKER_LOST, WORKER_LOST_MESSAGE)));
+        }
+    }
+
     // Once FAIL_FAST tripped nothing new starts, so a planned Attempt would never run.
-    private boolean hasAttemptsLeft(TaskDefinition task, TaskRun taskRun, Outcome.Failed failed) {
+    private boolean hasAttemptsLeft(TaskDefinition task, TaskRun taskRun) {
         return failFastReason == null
-                && failed.retryable()
                 && task.retryPolicy() != null
                 && task.retryPolicy().shouldRetry(taskRun.latestAttemptNumber());
     }
 
-    private void planNextAttempt(TaskDefinition task, TaskRun taskRun, Outcome.Failed failed) {
-        var earliestStart = clock.instant().plus(task.retryPolicy().computeDelay(taskRun.latestAttemptNumber()));
-        var planned = taskRuns.save(taskRun.withInputs(failed.resolvedInputs())
-                .attemptFailed(failed.code(), failed.message())
-                .nextAttemptPlanned(earliestStart));
+    private void planNextAttempt(TaskDefinition task, TaskRun attemptFailed) {
+        var earliestStart = clock.instant().plus(task.retryPolicy().computeDelay(attemptFailed.latestAttemptNumber()));
+        var planned = taskRuns.save(attemptFailed.nextAttemptPlanned(earliestStart));
         log.info("Task {} Attempt {} starts no earlier than {}",
                 task.id().value(), planned.latestAttemptNumber(), earliestStart);
         holdBackUntilDue(planned, earliestStart);
@@ -252,6 +287,10 @@ public final class ExecutionPlanner {
     // the latest wake time, so it is due when the Execution resumes.
     private static Instant wakeTimeOf(TaskRun row) {
         return row.outputs().get("until") instanceof String until ? Instant.parse(until) : Instant.EPOCH;
+    }
+
+    private TaskDefinition taskOf(TaskId taskId) {
+        return tasks.stream().filter(task -> task.id().equals(taskId)).findFirst().orElseThrow();
     }
 
     private ExecutionContext contextFor(TaskRun taskRun, ScheduledStep step) {
