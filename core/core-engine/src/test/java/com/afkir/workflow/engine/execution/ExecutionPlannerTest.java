@@ -1232,6 +1232,33 @@ class ExecutionPlannerTest {
     }
 
     @Test
+    void shouldStartAnotherIterationWhileEverythingNestedUnderTheFirstWaits() {
+        var planner = open(revision(task("regions")));
+        planner.record(planner.start(stepFor(planner, "regions")),
+                forEach(1, List.of("eu", "us"), task("countries")));
+        planner.record(planner.start(childStepFor(planner, "countries", 0)),
+                forEach(1, List.of("fr"), task("orders")));
+        planner.record(planner.start(childStepFor(planner, "orders", 0)),
+                forEach(1, List.of("order-1"), task("pause"), task("notify")));
+
+        planner.record(planner.start(childStepFor(planner, "pause", 0)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        assertThat(childSteps(planner.ready())).containsExactly("countries/1");
+    }
+
+    @Test
+    void shouldKeepAnIterationInFlightWhileTheChildrenOfItsNestedForEachAreAboutToStart() {
+        var planner = open(revision(task("regions")));
+        planner.record(planner.start(stepFor(planner, "regions")),
+                forEach(1, List.of("eu", "us"), task("orders")));
+
+        planner.record(planner.start(childStepFor(planner, "orders", 0)),
+                forEach(1, List.of("order-1"), task("notify")));
+
+        assertThat(childSteps(planner.ready())).containsExactly("notify/0");
+    }
+
+    @Test
     void shouldHoldBackTheRestOfItsBranchAndNothingOutsideItWhileAChildTaskRunWaits() {
         var planner = open(revision(task("check"), task("after_check"), dependingOn(task("other"))));
         planner.record(planner.start(stepFor(planner, "check")), branch(task("pause"), task("log")));

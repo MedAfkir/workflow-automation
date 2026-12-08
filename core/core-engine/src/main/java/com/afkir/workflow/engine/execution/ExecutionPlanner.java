@@ -51,10 +51,12 @@ import java.util.stream.Stream;
  * Waiting one holds back the rest of them until its wake time, and a failed one skips them,
  * while the other Iterations follow the error handling: a child's failure propagates to its
  * parent, so it trips FAIL_FAST as soon as it ends if its parent's failure would. At most the
- * ForEach's concurrency of Iterations run at a time, counting only those with a child RUNNING,
- * so an Iteration whose child is Waiting is not in flight. Once its children have settled, the
- * parent ends with their outputs: SUCCESS, FAILED with the error of its first child that failed
- * on its own rather than cancelled by FAIL_FAST, or otherwise as a Cancelled task run.
+ * ForEach's concurrency of Iterations are in flight at a time: those whose current child is
+ * running on a worker, or is a Flowable task with a child of its own in flight or about to
+ * start, at any depth. An Iteration with nothing under it but Waiting Task runs is not in
+ * flight. Once its children have settled, the parent ends with their outputs: SUCCESS, FAILED
+ * with the error of its first child that failed on its own rather than cancelled by FAIL_FAST,
+ * or otherwise as a Cancelled task run.
  * FAIL_FAST also skips every PENDING child.
  *
  * <p>It reads the time from the given {@link InstantSource} only.
@@ -223,21 +225,15 @@ public final class ExecutionPlanner {
     }
 
     // In each Iteration, the first child not settled yet starts once the one before it
-    // succeeded, while fewer than its parent's concurrency of Iterations are in flight: those
-    // with a child RUNNING. A Waiting child holds back the rest of its Iteration without keeping
-    // it in flight, so once it wakes, its Iteration continues as soon as fewer than its parent's
-    // concurrency are in flight, ahead of the Iterations after it.
+    // succeeded, while fewer than its parent's concurrency of Iterations are in flight. A
+    // Waiting child holds back the rest of its Iteration without keeping it in flight, so once
+    // it wakes, its Iteration continues as soon as fewer than its parent's concurrency are in
+    // flight, ahead of the Iterations after it.
     private Stream<ScheduledStep> readyChildren() {
         var ready = new ArrayList<ScheduledStep>();
         for (var parent : parents.values()) {
-            var nextOfEachIteration = parent.iterations().stream()
-                    .flatMap(iteration -> iteration.stream().map(children::get)
-                            .filter(child -> !child.state().isTerminal())
-                            .limit(1))
-                    .toList();
-            var inFlight = nextOfEachIteration.stream()
-                    .filter(child -> child.state() == TaskRunState.RUNNING)
-                    .count();
+            var nextOfEachIteration = nextOfEachIteration(parent);
+            var inFlight = nextOfEachIteration.stream().filter(this::isInFlight).count();
             for (var child : nextOfEachIteration) {
                 if (child.state() == TaskRunState.PENDING && inFlight < parent.concurrency()) {
                     ready.add(ScheduledStep.forChildTaskRun(child));
@@ -246,6 +242,23 @@ public final class ExecutionPlanner {
             }
         }
         return ready.stream();
+    }
+
+    private List<TaskRun> nextOfEachIteration(Parent parent) {
+        return parent.iterations().stream()
+                .flatMap(iteration -> iteration.stream().map(children::get)
+                        .filter(child -> !child.state().isTerminal())
+                        .limit(1))
+                .toList();
+    }
+
+    // A Flowable task counts while a child of its own is in flight or about to start, so that
+    // its Iteration stays in flight while it has work and not while it only Waits.
+    private boolean isInFlight(TaskRun child) {
+        var nested = parents.get(child.id());
+        return child.state() == TaskRunState.RUNNING
+                && (nested == null || nextOfEachIteration(nested).stream()
+                        .anyMatch(next -> next.state() == TaskRunState.PENDING || isInFlight(next)));
     }
 
     /**
