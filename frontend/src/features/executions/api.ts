@@ -44,7 +44,7 @@ interface TaskRunWire {
   endedAt: string | null;
 }
 
-interface ExecutionDetailWire {
+export interface ExecutionDetailWire {
   execution: ExecutionResponseWire;
   taskRuns: TaskRunWire[];
 }

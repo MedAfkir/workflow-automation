@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 
+import { listTabTitle } from '@/features/executions/lib/tabTitle';
 import { errorMessage } from '@/shared/api/client';
 import { compileMatcher, type FilterSchema } from '@/shared/filter/filterQuery';
+import { useDocumentTitle } from '@/shared/hooks/useDocumentTitle';
 import { useHotkeys } from '@/shared/hooks/useHotkeys';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { ErrorState } from '@/shared/ui/States';
@@ -73,6 +75,7 @@ export function ExecutionsListPage() {
     return (data ?? []).filter(match);
   }, [data, submittedQuery]);
 
+  useDocumentTitle(listTabTitle(filtered));
   useHotkeys({ '/': () => searchInputRef.current?.focus() });
 
   return (
