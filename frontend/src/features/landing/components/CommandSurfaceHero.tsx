@@ -11,8 +11,8 @@ export function CommandSurfaceHero() {
       <div className="mx-auto max-w-[1180px] px-6 py-16 sm:py-20 lg:py-24">
         <div className="max-w-[680px]">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-md bg-cmd-accent">
-              <Workflow className="h-[18px] w-[18px] text-cmd-bg" aria-hidden />
+            <span className="flex h-9 w-9 items-center justify-center rounded-md border border-cmd-line bg-cmd-surface">
+              <Workflow className="h-[18px] w-[18px] text-cmd-fg" aria-hidden />
             </span>
             <span className="font-mono leading-tight">
               <span className="block text-lg font-semibold text-cmd-fg">workflow</span>
