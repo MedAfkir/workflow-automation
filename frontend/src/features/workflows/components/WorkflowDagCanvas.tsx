@@ -9,6 +9,7 @@ import {
 import { GitBranch } from 'lucide-react';
 import { useMemo } from 'react';
 
+import { workflowEdges } from '@/features/workflows/lib/edges';
 import { layoutTasks } from '@/features/workflows/lib/layout';
 
 import type { WorkflowTask } from '../types';
@@ -85,36 +86,7 @@ function buildGraph(
   nodes: Node<WorkflowNodeData>[];
   edges: Edge[];
 } {
-  const ids = new Set(tasks.map((t) => t.id));
-  const implicitPredecessor = new Map<string, string | null>();
-  let prev: string | null = null;
-  for (const t of tasks) {
-    implicitPredecessor.set(t.id, prev);
-    prev = t.id;
-  }
-  const edges: Edge[] = [];
-  for (const t of tasks) {
-    if (t.explicitDependencies && t.dependsOn.length > 0) {
-      for (const dep of t.dependsOn) {
-        if (!ids.has(dep)) continue;
-        edges.push({
-          id: `${dep}->${t.id}`,
-          source: dep,
-          target: t.id,
-        });
-      }
-    } else {
-      const implicit = implicitPredecessor.get(t.id);
-      if (implicit) {
-        edges.push({
-          id: `${implicit}->${t.id}`,
-          source: implicit,
-          target: t.id,
-          className: 'dashed',
-        });
-      }
-    }
-  }
+  const edges = workflowEdges(tasks);
   const positions = layoutTasks(tasks, edges);
   const nodes: Node<WorkflowNodeData>[] = tasks.map((t) => ({
     id: t.id,

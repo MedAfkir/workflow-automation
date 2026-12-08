@@ -46,7 +46,7 @@ const greetTasks: WorkflowTask[] = [
   {
     id: 'fetch_users',
     type: 'io.workflowplatform.builtin.Http',
-    dependsOn: [],
+    dependsOn: ['hello'],
     explicitDependencies: false,
   },
   {
