@@ -26,6 +26,7 @@ export function fakeApi() {
       .then(toResponse);
     return abortable(answer, init.signal);
   });
+  vi.stubGlobal('EventSource', EventSourceThatNeverSends);
 
   onTestFinished(() => {
     expect(unanswered, 'requests fakeApi has no answer for').toEqual([]);
@@ -37,6 +38,12 @@ export function fakeApi() {
     },
     requests,
   };
+}
+
+class EventSourceThatNeverSends {
+  addEventListener() {}
+  removeEventListener() {}
+  close() {}
 }
 
 function toResponse(answer: unknown): Response {
