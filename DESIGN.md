@@ -15,6 +15,7 @@ colors:
   accent: "oklch(0.780 0.125 195)"
   accent-dim: "oklch(0.560 0.100 195)"
   fail-wash: "oklch(0.210 0.030 25)"
+  fail-wash-hover: "oklch(0.260 0.040 25)"
   run-created: "oklch(0.700 0.018 195)"
   run-running: "oklch(0.720 0.120 235)"
   run-waiting: "oklch(0.780 0.120 75)"
@@ -171,6 +172,8 @@ carries depth.
   labels.
 - **Fail Wash** (`oklch(0.210 0.030 25)`): whole-row tint for the FAILED
   and KILLED states (draws the eye without extra chrome).
+- **Fail Wash Hover** (`oklch(0.260 0.040 25)`, `fail-wash-hover`): the
+  Fail Wash under the pointer, so a failed row stays red on hover.
 
 ### Tertiary
 **Status sub-palette (color-blind safe by construction).** Its hues stay
