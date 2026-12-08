@@ -175,7 +175,7 @@ export function WorkflowInstrument() {
 
         <div className="border-t border-cmd-line bg-cmd-bg">
           <div className="flex items-center justify-between px-4 pb-1.5 pt-2">
-            <span className="font-mono text-2xs uppercase tracking-[0.14em] text-cmd-fg-mute">
+            <span className="font-mono text-xs uppercase tracking-[0.14em] text-cmd-fg-mute">
               trace
             </span>
             <RunPhase phase={phase} />
@@ -329,7 +329,7 @@ function YamlPane({ selected, onSelect }: { selected: TaskId; onSelect: (id: Tas
   return (
     <div className="border-b border-cmd-line lg:border-b-0 lg:border-r">
       <div className="flex items-center gap-2 px-4 py-2">
-        <span className="font-mono text-2xs uppercase tracking-[0.14em] text-cmd-fg-mute">
+        <span className="font-mono text-xs uppercase tracking-[0.14em] text-cmd-fg-mute">
           greet.yaml
         </span>
         <span className="font-mono text-2xs text-cmd-fg-mute">canonical source</span>
@@ -402,7 +402,7 @@ function DagPane({
   return (
     <div className="dot-grid bg-cmd-bg/40">
       <div className="flex items-center gap-2 px-4 py-2">
-        <span className="font-mono text-2xs uppercase tracking-[0.14em] text-cmd-fg-mute">
+        <span className="font-mono text-xs uppercase tracking-[0.14em] text-cmd-fg-mute">
           graph
         </span>
         <span className="font-mono text-2xs text-cmd-fg-mute">compiled from source</span>

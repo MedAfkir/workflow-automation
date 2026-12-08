@@ -79,9 +79,9 @@ function Section({
   return (
     <section className={cn(!last && 'border-b border-cmd-line')}>
       <div className="flex items-center gap-2 px-5 pb-2 pt-4">
-        <h2 className="font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">{title}</h2>
+        <h2 className="font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">{title}</h2>
         {count != null && count > 0 && (
-          <span className="font-mono text-2xs tabular-nums text-cmd-fg-mute">{count}</span>
+          <span className="font-mono text-xs tabular-nums text-cmd-fg-mute">{count}</span>
         )}
       </div>
       <div className="pb-2">{children}</div>

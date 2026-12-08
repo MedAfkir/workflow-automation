@@ -214,9 +214,12 @@ contrasting families.
 - **Body** (400–500, 13px, ~1.4): primary row label, UI body.
 - **Meta** (400, 11px, ~1.4, `tabular-nums`): metadata, durations,
   timestamps, middot separators.
-- **Label** (400, 11px, `letter-spacing: 0.12em`, UPPERCASE): column labels
-  and rail section titles.
-- **Mono-caption** (400, 10px): node subtypes, short hashes.
+- **Label** (400, 11px, `letter-spacing: 0.12em`, UPPERCASE): names a
+  region: column labels, section, panel and group titles. A count beside a
+  label uses Meta.
+- **Mono-caption** (400, 10px): node subtypes, short hashes, and the
+  uppercase tags that mark a state or an item (`read-only`, `live`,
+  `current`, `new`, `sensitive`, `deprecated`).
 
 ### Named Rules
 **The Mono-for-Truth Rule.** All data the system produces (IDs, hashes,

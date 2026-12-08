@@ -31,7 +31,7 @@ export function InputsView({ data, emptyLabel }: InputsViewProps) {
   return (
     <div>
       <div className="mb-1.5 flex items-center justify-between">
-        <span className="font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">
+        <span className="font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">
           <span className="tabular-nums">{entries.length}</span>{' '}
           {entries.length === 1 ? 'key' : 'keys'}
         </span>
