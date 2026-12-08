@@ -34,6 +34,9 @@ public class TaskRunEntity {
     @Column(name = "child_task", columnDefinition = "jsonb")
     private JsonNode childTask;
 
+    @Column(name = "iteration_concurrency")
+    private Integer iterationConcurrency;
+
     @Column(nullable = false)
     private int sequence;
 
@@ -86,6 +89,9 @@ public class TaskRunEntity {
 
     public JsonNode getChildTask() { return childTask; }
     public void setChildTask(JsonNode childTask) { this.childTask = childTask; }
+
+    public Integer getIterationConcurrency() { return iterationConcurrency; }
+    public void setIterationConcurrency(Integer iterationConcurrency) { this.iterationConcurrency = iterationConcurrency; }
 
     public int getSequence() { return sequence; }
     public void setSequence(int sequence) { this.sequence = sequence; }

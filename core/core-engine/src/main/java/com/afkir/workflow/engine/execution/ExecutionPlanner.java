@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -108,16 +109,21 @@ public final class ExecutionPlanner {
 
     /**
      * Builds the DAG of the revision's Tasks and takes up, for each Task, the latest root Task
-     * run already saved for the Execution. A SUCCESS, FAILED or SKIPPED Task run is final and
-     * never runs again: a SUCCESS one's outputs feed its dependents, and a FAILED one has the
-     * consequences it had when it failed, as in {@link #record}, except that a Task downstream of
-     * it that already has a Task run keeps it. A Waiting one keeps holding back its dependents
-     * until the wake time in its outputs ({@code until}), and {@link #ready()} saves it as
-     * SUCCESS once that time has been reached; without {@code until} it is due at once. A
-     * RUNNING one whose next Attempt is planned starts that Attempt once its earliest start time
-     * is reached. Any other RUNNING one was left by a worker that stopped: its Attempt is saved
-     * as FAILED with code {@code WORKER_LOST}, a retryable failure, so the Task's retry policy
-     * applies as in {@link #record}. Child task runs and PENDING Task runs are ignored.
+     * run already saved for the Execution, and the Child task runs of every RUNNING one. A
+     * SUCCESS, FAILED or SKIPPED Task run is final and never runs again: a SUCCESS one's outputs
+     * feed its dependents, and a FAILED one has the consequences it had when it failed, as in
+     * {@link #record}, except that a Task downstream of it that already has a Task run keeps it.
+     * A Waiting one keeps holding back its dependents until the wake time in its outputs
+     * ({@code until}), and {@link #ready()} saves it as SUCCESS once that time has been reached;
+     * without {@code until} it is due at once. A RUNNING one whose next Attempt is planned starts
+     * that Attempt once its earliest start time is reached. A RUNNING one that has Child task
+     * runs, itself a root or a child, stays RUNNING until they have all settled, as after it
+     * started them: its PENDING ones start as {@link #ready()} offers them, at most its
+     * {@link TaskRun#iterationConcurrency} Iterations at a time, and if they have all settled
+     * already, it ends here. Any other RUNNING one was left by a worker that stopped: its
+     * Attempt is saved as FAILED with code {@code WORKER_LOST}, a retryable failure, so the
+     * Task's retry policy applies as in {@link #record}; a Child task run has none, so its
+     * failure is final. PENDING root Task runs are ignored.
      */
     public void open(Execution execution, WorkflowRevision revision, List<TaskRun> rows) {
         this.execution = execution;
@@ -137,6 +143,13 @@ public final class ExecutionPlanner {
                 latest.merge(row.taskId(), row, (kept, other) -> other.sequence() > kept.sequence() ? other : kept);
             }
         }
+        // A Child task run saved without the Task it runs, before migration V6, cannot start
+        // again: its parent is closed as left by a worker that stopped.
+        var childRows = rows.stream()
+                .filter(row -> !row.isRoot() && row.childTask() != null)
+                .sorted(Comparator.comparingInt(TaskRun::sequence))
+                .toList();
+        var childRunsByParent = childRows.stream().collect(Collectors.groupingBy(TaskRun::parentTaskRunId));
         var failed = new ArrayList<TaskRun>();
         var leftRunning = new ArrayList<TaskRun>();
         for (var row : latest.values()) {
@@ -149,15 +162,38 @@ public final class ExecutionPlanner {
                         planned -> holdBackUntilDue(row, planned.earliestStartAt()),
                         () -> {
                             states.put(row.taskId(), State.RUNNING);
-                            leftRunning.add(row);
+                            takeUpRunning(row, childRunsByParent, leftRunning);
                         });
                 case PENDING -> { }
             }
         }
+        // In sequence order, a parent is taken up before its own Child task runs. Those of a
+        // Task run that ended had all settled.
+        for (var row : childRows) {
+            if (!parents.containsKey(row.parentTaskRunId())) {
+                continue;
+            }
+            switch (row.state()) {
+                case FAILED -> failed.add(row);
+                case RUNNING -> takeUpRunning(row, childRunsByParent, leftRunning);
+                case PENDING, SUCCESS, SKIPPED, WAITING -> { }
+            }
+        }
         // Settled once every planned Attempt is known, so that tripping FAIL_FAST cancels them
         // all; FAILED ones first, so that FAIL_FAST names a Task that failed, not a lost worker.
-        failed.forEach(row -> fail(taskOf(row.taskId()), row));
+        failed.forEach(row -> taskRunEnded(taskOf(row), row));
         leftRunning.forEach(this::closeAsWorkerLost);
+        // A worker may have stopped after the last child of a parent settled, before the parent ended.
+        List.copyOf(parents.values()).forEach(this::endWhenSettled);
+    }
+
+    // A RUNNING Task run with Child task runs waits for them; any other was left by a worker that stopped.
+    private void takeUpRunning(TaskRun row, Map<UUID, List<TaskRun>> childRunsByParent, List<TaskRun> leftRunning) {
+        if (childRunsByParent.containsKey(row.id())) {
+            addParent(row, taskOf(row), childRunsByParent.get(row.id()));
+        } else {
+            leftRunning.add(row);
+        }
     }
 
     /**
@@ -237,12 +273,11 @@ public final class ExecutionPlanner {
                 hasAttemptsLeft(task, taskRun), failureTripsFailFast(task));
     }
 
-    // A child has no retry policy.
     private StartedTaskRun startChild(ScheduledStep step) {
         var taskRun = taskRuns.save(children.get(step.taskRunId()).started());
         children.put(taskRun.id(), taskRun);
-        return new StartedTaskRun(taskRun, step.taskDef(), contextFor(taskRun, step), false,
-                childFailureTripsFailFast(taskRun));
+        return new StartedTaskRun(taskRun, step.taskDef(), contextFor(taskRun, step),
+                hasAttemptsLeft(step.taskDef(), taskRun), childFailureTripsFailFast(taskRun));
     }
 
     /**
@@ -291,17 +326,26 @@ public final class ExecutionPlanner {
     }
 
     private void spawn(StartedTaskRun started, Outcome.Spawned spawned) {
+        var parentRun = taskRuns.save(started.taskRun().withIterationConcurrency(spawned.concurrency()));
+        var childRuns = spawned.children().stream()
+                .map(child -> taskRuns.save(TaskRun.createChild(execution.id(), parentRun.id(),
+                        child.iteration(), sequence.next(), new ChildTask(child.taskDef(), child.contextOverrides()))))
+                .toList();
+        endWhenSettled(addParent(parentRun, started.task(), childRuns));
+    }
+
+    // Its Child task runs are in declared order: by Iteration, then by their order in the Iteration.
+    private Parent addParent(TaskRun taskRun, TaskDefinition task, List<TaskRun> childRuns) {
         var iterations = new LinkedHashMap<Integer, List<UUID>>();
-        for (var child : spawned.children()) {
-            var taskRun = taskRuns.save(TaskRun.createChild(execution.id(), started.taskRun().id(), child.iteration(),
-                    sequence.next(), new ChildTask(child.taskDef(), child.contextOverrides())));
-            children.put(taskRun.id(), taskRun);
-            iterations.computeIfAbsent(child.iteration(), _ -> new ArrayList<>()).add(taskRun.id());
+        for (var child : childRuns) {
+            children.put(child.id(), child);
+            iterations.computeIfAbsent(child.iteration(), _ -> new ArrayList<>()).add(child.id());
         }
-        var concurrency = spawned.concurrency() == null ? 1 : Math.max(1, spawned.concurrency());
-        var parent = new Parent(started.taskRun(), started.task(), concurrency, List.copyOf(iterations.values()));
-        parents.put(parent.taskRun().id(), parent);
-        endWhenSettled(parent);
+        var concurrency = taskRun.iterationConcurrency();
+        var parent = new Parent(taskRun, task, concurrency == null ? 1 : Math.max(1, concurrency),
+                List.copyOf(iterations.values()));
+        parents.put(taskRun.id(), parent);
+        return parent;
     }
 
     private void childEnded(TaskRun child) {
@@ -487,17 +531,19 @@ public final class ExecutionPlanner {
     private void closeAsWorkerLost(TaskRun leftRunning) {
         log.warn("Task {} Attempt {} was running on a worker that stopped",
                 leftRunning.taskId().value(), leftRunning.latestAttemptNumber());
-        var task = taskOf(leftRunning.taskId());
+        var task = taskOf(leftRunning);
         if (hasAttemptsLeft(task, leftRunning)) {
             planNextAttempt(task, leftRunning.attemptFailed(WORKER_LOST, WORKER_LOST_MESSAGE));
         } else {
-            fail(task, taskRuns.save(leftRunning.failed(WORKER_LOST, WORKER_LOST_MESSAGE)));
+            taskRunEnded(task, taskRuns.save(leftRunning.failed(WORKER_LOST, WORKER_LOST_MESSAGE)));
         }
     }
 
-    // Once FAIL_FAST tripped nothing new starts, so a planned Attempt would never run.
+    // A child has no retry policy. Once FAIL_FAST tripped nothing new starts, so a planned
+    // Attempt would never run.
     private boolean hasAttemptsLeft(TaskDefinition task, TaskRun taskRun) {
-        return failFastReason == null
+        return taskRun.isRoot()
+                && failFastReason == null
                 && task.retryPolicy() != null
                 && task.retryPolicy().shouldRetry(taskRun.latestAttemptNumber());
     }
@@ -602,6 +648,11 @@ public final class ExecutionPlanner {
 
     private TaskDefinition taskOf(TaskId taskId) {
         return tasks.stream().filter(task -> task.id().equals(taskId)).findFirst().orElseThrow();
+    }
+
+    // A root Task run's Task is in the Workflow; a Child task run carries its own.
+    private TaskDefinition taskOf(TaskRun taskRun) {
+        return taskRun.isRoot() ? taskOf(taskRun.taskId()) : taskRun.childTask().task();
     }
 
     private ExecutionContext contextFor(TaskRun taskRun, ScheduledStep step) {

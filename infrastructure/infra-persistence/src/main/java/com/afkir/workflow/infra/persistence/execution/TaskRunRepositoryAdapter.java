@@ -48,6 +48,7 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
         entity.setParentTaskRunId(taskRun.parentTaskRunId());
         entity.setIteration(taskRun.iteration());
         entity.setChildTask(toJson(taskRun.childTask()));
+        entity.setIterationConcurrency(taskRun.iterationConcurrency());
         entity.setSequence(taskRun.sequence());
         entity.setState(taskRun.state().name());
         entity.setInputs(mapper.valueToTree(taskRun.inputs()));
@@ -122,6 +123,7 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
                 e.getParentTaskRunId(),
                 e.getIteration(),
                 toChildTask(e.getChildTask()),
+                e.getIterationConcurrency(),
                 e.getSequence(),
                 TaskRunState.valueOf(e.getState()),
                 jsonToMap(e.getInputs()),
