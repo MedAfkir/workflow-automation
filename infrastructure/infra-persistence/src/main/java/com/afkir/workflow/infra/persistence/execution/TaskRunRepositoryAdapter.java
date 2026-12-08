@@ -2,16 +2,19 @@ package com.afkir.workflow.infra.persistence.execution;
 
 import com.afkir.workflow.domain.execution.Attempt;
 import com.afkir.workflow.domain.execution.AttemptState;
+import com.afkir.workflow.domain.execution.ChildTask;
 import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunRepository;
 import com.afkir.workflow.domain.execution.TaskRunState;
+import com.afkir.workflow.domain.task.TaskDefinition;
 import com.afkir.workflow.domain.task.TaskId;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,6 +47,7 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
         entity.setTaskType(taskRun.taskType());
         entity.setParentTaskRunId(taskRun.parentTaskRunId());
         entity.setIteration(taskRun.iteration());
+        entity.setChildTask(toJson(taskRun.childTask()));
         entity.setSequence(taskRun.sequence());
         entity.setState(taskRun.state().name());
         entity.setInputs(mapper.valueToTree(taskRun.inputs()));
@@ -77,6 +81,25 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
                 .toList();
     }
 
+    // A Child task's definition only has an id, a type and a config: it declares no retry,
+    // timeout, dependencies or allowFailure.
+    private JsonNode toJson(ChildTask childTask) {
+        if (childTask == null) return null;
+        var json = new LinkedHashMap<String, Object>();
+        json.put("id", childTask.task().id().value());
+        json.put("type", childTask.task().type());
+        json.put("config", childTask.task().config());
+        json.put("context", childTask.context());
+        return mapper.valueToTree(json);
+    }
+
+    private ChildTask toChildTask(JsonNode json) {
+        if (json == null || json.isNull()) return null;
+        var task = TaskDefinition.of(new TaskId(json.get("id").asString()), json.get("type").asString(),
+                jsonToMap(json.get("config")), null, null);
+        return new ChildTask(task, jsonToMap(json.get("context")));
+    }
+
     private TaskRunAttemptEntity toEntity(UUID taskRunId, Attempt attempt) {
         var entity = new TaskRunAttemptEntity(taskRunId, attempt.number());
         entity.setState(attempt.state().name());
@@ -98,6 +121,7 @@ public class TaskRunRepositoryAdapter implements TaskRunRepository {
                 e.getTaskType(),
                 e.getParentTaskRunId(),
                 e.getIteration(),
+                toChildTask(e.getChildTask()),
                 e.getSequence(),
                 TaskRunState.valueOf(e.getState()),
                 jsonToMap(e.getInputs()),

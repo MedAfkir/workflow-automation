@@ -2,11 +2,13 @@ package com.afkir.workflow.app.it;
 
 import com.afkir.workflow.domain.execution.Attempt;
 import com.afkir.workflow.domain.execution.AttemptState;
+import com.afkir.workflow.domain.execution.ChildTask;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunRepository;
 import com.afkir.workflow.domain.execution.TaskRunState;
+import com.afkir.workflow.domain.task.TaskDefinition;
 import com.afkir.workflow.domain.task.TaskId;
 import com.afkir.workflow.domain.workflow.WorkflowId;
 import org.junit.jupiter.api.AfterEach;
@@ -108,6 +110,30 @@ class TaskRunRepositoryIT extends IntegrationTestBase {
             assertThat(fetch.attempts())
                     .extracting(Attempt::number, Attempt::state)
                     .containsExactly(tuple(1, AttemptState.FAILED));
+        });
+    }
+
+    @Test
+    void shouldReadBackAPendingChildTaskRunWithWhatItRuns() {
+        var execution = executions.save(
+                Execution.create(WorkflowId.generate(), UUID.randomUUID(), "MANUAL", null, Map.of()));
+        var loop = taskRuns.save(
+                TaskRun.create(execution.id(), new TaskId("loop"), "test.ForEach", 1, Map.of()).started());
+        var childTask = new ChildTask(
+                TaskDefinition.of(new TaskId("log_item"), "test.Log", Map.of("message", "{{ value }}"), null, null),
+                Map.of("value", "beta", "index", 1));
+        taskRuns.save(TaskRun.createChild(execution.id(), loop.id(), 1, 2, childTask));
+
+        var read = taskRuns.findByExecutionIdOrderBySequence(execution.id());
+
+        assertThat(read.getFirst().childTask()).isNull();
+        assertThat(read.getLast()).satisfies(child -> {
+            assertThat(child.state()).isEqualTo(TaskRunState.PENDING);
+            assertThat(child.taskId()).isEqualTo(new TaskId("log_item"));
+            assertThat(child.taskType()).isEqualTo("test.Log");
+            assertThat(child.parentTaskRunId()).isEqualTo(loop.id());
+            assertThat(child.iteration()).isEqualTo(1);
+            assertThat(child.childTask()).isEqualTo(childTask);
         });
     }
 }

@@ -2,17 +2,22 @@ package com.afkir.workflow.engine.execution;
 
 import com.afkir.workflow.domain.execution.Attempt;
 import com.afkir.workflow.domain.execution.AttemptState;
+import com.afkir.workflow.domain.execution.ChildTask;
 import com.afkir.workflow.domain.execution.Execution;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunState;
 import com.afkir.workflow.domain.task.ErrorHandling;
+import com.afkir.workflow.domain.task.TaskDefinition;
 import com.afkir.workflow.domain.task.TaskId;
 import com.afkir.workflow.domain.workflow.WorkflowRevision;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.NOOP;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.allowingFailure;
@@ -869,6 +874,296 @@ class ExecutionPlannerTest {
 
         assertThat(taskRuns.onlyRun("lost").errorCode()).isEqualTo("WORKER_LOST");
         assertThat(taskRuns.onlyRun("other").state()).isEqualTo(TaskRunState.SKIPPED);
+    }
+
+    @Test
+    void shouldSaveAPendingChildTaskRunPerChildWithItsParentAndIterationWhenATaskSpawnsChildren() {
+        var planner = open(revision(task("loop")));
+        var loop = planner.start(stepFor(planner, "loop"));
+
+        planner.record(loop, forEach(1, List.of("a", "b"), task("fetch"), task("log_item")));
+
+        assertThat(taskRuns.childRuns())
+                .extracting(TaskRun::taskId, TaskRun::parentTaskRunId, TaskRun::iteration, TaskRun::state)
+                .containsExactly(
+                        tuple(new TaskId("fetch"), loop.taskRun().id(), 0, TaskRunState.PENDING),
+                        tuple(new TaskId("log_item"), loop.taskRun().id(), 0, TaskRunState.PENDING),
+                        tuple(new TaskId("fetch"), loop.taskRun().id(), 1, TaskRunState.PENDING),
+                        tuple(new TaskId("log_item"), loop.taskRun().id(), 1, TaskRunState.PENDING));
+        assertThat(taskRuns.childRuns().getLast().childTask())
+                .isEqualTo(new ChildTask(task("log_item"), Map.of("value", "b", "index", 1)));
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.RUNNING);
+    }
+
+    @Test
+    void shouldStartTheNextChildOfAnIterationOnlyAfterThePreviousOneSucceeded() {
+        var planner = open(revision(task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a"), task("fetch"), task("log_item")));
+
+        assertThat(childSteps(planner.ready())).containsExactly("fetch/0");
+        var fetch = planner.start(childStepFor(planner, "fetch", 0));
+        assertThat(planner.ready()).isEmpty();
+
+        planner.record(fetch, succeeded(Map.of("status", 200)));
+
+        assertThat(childSteps(planner.ready())).containsExactly("log_item/0");
+        assertThat(planner.start(childStepFor(planner, "log_item", 0)).context().contextOverrides())
+                .isEqualTo(Map.of("value", "a", "index", 0));
+    }
+
+    @Test
+    void shouldEndAForEachOnceItsChildrenSucceededWithTheirOutputsByIterationForItsDependents() {
+        var planner = open(revision(task("loop"), task("after_loop")));
+        planner.record(planner.start(stepFor(planner, "loop")), forEach(1, List.of("a", "b"), task("log_item")));
+        planner.record(planner.start(childStepFor(planner, "log_item", 0)), succeeded(Map.of("message", "a")));
+
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.RUNNING);
+        assertThat(childSteps(planner.ready())).containsExactly("log_item/1");
+        planner.record(planner.start(childStepFor(planner, "log_item", 1)), succeeded(Map.of("message", "b")));
+
+        var loopOutputs = Map.of("log_item", List.of(Map.of("message", "a"), Map.of("message", "b")));
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("loop").outputs()).isEqualTo(loopOutputs);
+        assertThat(planner.start(stepFor(planner, "after_loop")).context().previousOutputs())
+                .containsEntry("loop", loopOutputs);
+    }
+
+    @Test
+    void shouldEndAnIfOrASwitchWithTheOutputsOfTheChildrenOfTheBranchTakenByChildId() {
+        var planner = open(revision(task("check")));
+        planner.record(planner.start(stepFor(planner, "check")), branch(task("fetch"), task("log")));
+
+        assertThat(childSteps(planner.ready())).containsExactly("fetch/null");
+        planner.record(planner.start(childStepFor(planner, "fetch", null)), succeeded(Map.of("status", 200)));
+        planner.record(planner.start(childStepFor(planner, "log", null)), succeeded(Map.of()));
+
+        assertThat(taskRuns.onlyRun("check").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("check").outputs())
+                .isEqualTo(Map.of("fetch", Map.of("status", 200), "log", Map.of()));
+    }
+
+    @Test
+    void shouldEndAForEachOverNoValuesAtOnceWithNoOutputs() {
+        var planner = open(revision(task("loop"), task("after_loop")));
+
+        planner.record(planner.start(stepFor(planner, "loop")), forEach(1, List.of(), task("log_item")));
+
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(taskRuns.onlyRun("loop").outputs()).isEmpty();
+        assertThat(taskIds(planner.ready())).containsExactly("after_loop");
+    }
+
+    @Test
+    void shouldKeepAtMostItsConcurrencyOfIterationsOfAForEachInFlight() {
+        var planner = open(revision(task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(2, List.of("a", "b", "c"), task("fetch"), task("log_item")));
+
+        assertThat(childSteps(planner.ready())).containsExactly("fetch/0", "fetch/1");
+        var fetchA = planner.start(childStepFor(planner, "fetch", 0));
+        planner.start(childStepFor(planner, "fetch", 1));
+        planner.record(fetchA, succeeded(Map.of()));
+
+        assertThat(childSteps(planner.ready())).containsExactly("log_item/0");
+        planner.record(planner.start(childStepFor(planner, "log_item", 0)), succeeded(Map.of()));
+
+        assertThat(childSteps(planner.ready())).containsExactly("fetch/2");
+    }
+
+    @Test
+    void shouldProduceTheSameForEachOutputsForAnyConcurrency() {
+        var outputs = Map.of("loop", Map.of("log_item", List.of(
+                Map.of("message", "a"), Map.of("message", "b"), Map.of("message", "c"))));
+
+        assertThat(forEachOutputs(1)).isEqualTo(outputs);
+        assertThat(forEachOutputs(3)).isEqualTo(outputs);
+    }
+
+    @Test
+    void shouldNestTheOutputsOfAForEachInsideAForEach() {
+        var planner = open(revision(task("outer")));
+        planner.record(planner.start(stepFor(planner, "outer")), forEach(1, List.of("x", "y"), task("inner")));
+
+        for (var ready = planner.ready(); !ready.isEmpty(); ready = planner.ready()) {
+            var started = planner.start(ready.getFirst());
+            var value = started.context().contextOverrides().get("value");
+            planner.record(started, started.task().id().value().equals("inner")
+                    ? forEach(1, List.of(value + "0", value + "1", value + "2"), task("log_item"))
+                    : succeeded(Map.of("message", value)));
+        }
+
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Succeeded(Map.of("outer", Map.of("inner", List.of(
+                Map.of("log_item", List.of(Map.of("message", "x0"), Map.of("message", "x1"), Map.of("message", "x2"))),
+                Map.of("log_item", List.of(Map.of("message", "y0"), Map.of("message", "y1"), Map.of("message", "y2"))))))));
+    }
+
+    @Test
+    void shouldSkipTheRestOfTheIterationOfAFailedChildAndFailItsParentOnceItsChildrenSettled() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null, task("loop"), task("after_loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a", "b"), task("fetch"), task("log_item")));
+
+        planner.record(planner.start(childStepFor(planner, "fetch", 0)), failed("BOOM", "it broke"));
+
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.RUNNING);
+        assertThat(childSteps(planner.ready())).containsExactly("fetch/1");
+        planner.record(planner.start(childStepFor(planner, "fetch", 1)), succeeded(Map.of()));
+        planner.record(planner.start(childStepFor(planner, "log_item", 1)), succeeded(Map.of()));
+
+        assertThat(taskRuns.childRuns())
+                .extracting(child -> child.taskId().value(), TaskRun::iteration, TaskRun::state)
+                .containsExactly(
+                        tuple("fetch", 0, TaskRunState.FAILED),
+                        tuple("log_item", 0, TaskRunState.SKIPPED),
+                        tuple("fetch", 1, TaskRunState.SUCCESS),
+                        tuple("log_item", 1, TaskRunState.SUCCESS));
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(loop.errorCode()).isEqualTo("BOOM");
+        assertThat(loop.errorMessage()).isEqualTo("Child fetch of Iteration 0 failed: it broke");
+        assertThat(taskRuns.onlyRun("after_loop").state()).isEqualTo(TaskRunState.SKIPPED);
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+    }
+
+    @Test
+    void shouldFailAChildTaskRunThatWaitsAndSkipTheRestOfItsBranch() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null, task("check")));
+        planner.record(planner.start(stepFor(planner, "check")), branch(task("pause"), task("log")));
+
+        planner.record(planner.start(childStepFor(planner, "pause", null)), new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        assertThat(taskRuns.childRuns())
+                .extracting(TaskRun::state, TaskRun::errorCode)
+                .containsExactly(tuple(TaskRunState.FAILED, "WAIT_IN_PARALLEL_CHILD"), tuple(TaskRunState.SKIPPED, null));
+        var check = taskRuns.onlyRun("check");
+        assertThat(check.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(check.errorCode()).isEqualTo("WAIT_IN_PARALLEL_CHILD");
+        assertThat(planner.nextWake()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
+    }
+
+    @Test
+    void shouldSkipThePendingChildrenAndCancelTheChildInFlightAndThenItsParentWhenFailFastTrips() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("loop")),
+                dependingOn(task("broken"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(planner.start(stepFor(planner, "loop")), forEach(1, List.of("a", "b"), task("log_item")));
+        var inFlight = planner.start(childStepFor(planner, "log_item", 0));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.RUNNING);
+        planner.record(inFlight, failed("INTERRUPTED", "Task was interrupted"));
+
+        assertThat(taskRuns.childRuns())
+                .extracting(TaskRun::iteration, TaskRun::state, TaskRun::errorCode)
+                .containsExactly(tuple(0, TaskRunState.FAILED, "CANCELLED"), tuple(1, TaskRunState.SKIPPED, null));
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(loop.errorCode()).isEqualTo("CANCELLED");
+        assertThat(loop.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+    }
+
+    @Test
+    void shouldCancelAParentAtOnceWhenFailFastTripsWithNoneOfItsChildrenInFlight() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("loop")),
+                dependingOn(task("broken"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(planner.start(stepFor(planner, "loop")), forEach(1, List.of("a", "b"), task("log_item")));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(taskRuns.childRuns()).extracting(TaskRun::state)
+                .containsExactly(TaskRunState.SKIPPED, TaskRunState.SKIPPED);
+        assertThat(taskRuns.onlyRun("loop").errorCode()).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void shouldCancelRatherThanSpawnChildrenWhenATaskRunInFlightSpawnsAfterFailFastTripped() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("loop")),
+                dependingOn(task("broken"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        var loop = planner.start(stepFor(planner, "loop"));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+        planner.record(loop, forEach(1, List.of("a", "b"), task("log_item")));
+
+        assertThat(taskRuns.childRuns()).isEmpty();
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(taskRuns.onlyRun("loop").errorCode()).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void shouldCancelAChildTaskRunThatWaitsAfterFailFastTripped() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("check")),
+                dependingOn(task("broken"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(planner.start(stepFor(planner, "check")), branch(task("pause")));
+        var pause = planner.start(childStepFor(planner, "pause", null));
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        planner.record(pause, new Outcome.WaitUntil(NOON.plusSeconds(60)));
+
+        var cancelled = taskRuns.childRuns().getFirst();
+        assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+        assertThat(cancelled.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
+        assertThat(cancelled.attempts())
+                .extracting(Attempt::state, Attempt::errorCode)
+                .containsExactly(tuple(AttemptState.FAILED, "WAIT_IN_PARALLEL_CHILD"));
+        assertThat(taskRuns.onlyRun("check").errorCode()).isEqualTo("CANCELLED");
+    }
+
+    /** Runs a ForEach over a, b and c, recording the Child task runs started together latest first. */
+    private Map<String, Object> forEachOutputs(int concurrency) {
+        var planner = open(revision(task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(concurrency, List.of("a", "b", "c"), task("log_item")));
+        for (var ready = planner.ready(); !ready.isEmpty(); ready = planner.ready()) {
+            ready.stream().map(planner::start).toList().reversed().forEach(started ->
+                    planner.record(started, succeeded(Map.of("message", started.context().contextOverrides().get("value")))));
+        }
+        return ((Verdict.Succeeded) planner.verdict()).outputs();
+    }
+
+    /** What a ForEach over {@code values} spawns: one Iteration per value, each running {@code children} in order. */
+    private static Outcome forEach(Integer concurrency, List<?> values, TaskDefinition... children) {
+        var spawned = new ArrayList<ScheduledStep>();
+        for (int index = 0; index < values.size(); index++) {
+            for (var child : children) {
+                spawned.add(ScheduledStep.child(child, null, index, Map.of("value", values.get(index), "index", index)));
+            }
+        }
+        return new Outcome.Spawned(spawned, concurrency);
+    }
+
+    /** What an If or a Switch spawns for the branch it takes. */
+    private static Outcome branch(TaskDefinition... children) {
+        return new Outcome.Spawned(Arrays.stream(children)
+                .map(child -> ScheduledStep.child(child, null, null, Map.of()))
+                .toList(), null);
+    }
+
+    private static List<String> childSteps(List<ScheduledStep> steps) {
+        return steps.stream()
+                .filter(step -> !step.isRoot())
+                .map(step -> step.taskDef().id().value() + "/" + step.iteration())
+                .toList();
+    }
+
+    private static ScheduledStep childStepFor(ExecutionPlanner planner, String taskId, Integer iteration) {
+        return planner.ready().stream()
+                .filter(step -> !step.isRoot())
+                .filter(step -> step.taskDef().id().value().equals(taskId))
+                .filter(step -> Objects.equals(step.iteration(), iteration))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(taskId + " of Iteration " + iteration + " is not ready"));
     }
 
     private static TaskRun plannedRetry(Execution execution, Instant earliestStart) {

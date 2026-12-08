@@ -14,7 +14,9 @@ import java.util.function.UnaryOperator;
  * One run of a Task within an Execution. It holds its {@link Attempt}s in order, the last of
  * them possibly a planned one that has not started; a retry is a new Attempt of the same
  * Task run. Its own state, inputs, outputs and error are those of the Task run as a whole,
- * which its dependents read.
+ * which its dependents read. A Child task run carries the {@link ChildTask} it runs, saved
+ * when its parent started it; {@code childTask} is null for a root Task run, whose Task is
+ * in the Workflow.
  */
 public record TaskRun(
         UUID id,
@@ -23,6 +25,7 @@ public record TaskRun(
         String taskType,
         UUID parentTaskRunId,
         Integer iteration,
+        ChildTask childTask,
         int sequence,
         TaskRunState state,
         Map<String, Object> inputs,
@@ -63,17 +66,23 @@ public record TaskRun(
 
     public static TaskRun create(ExecutionId execId, TaskId taskId, String taskType,
                                  int sequence, Map<String, Object> inputs) {
-        return createChild(execId, taskId, taskType, null, null, sequence, inputs);
-    }
-
-    public static TaskRun createChild(ExecutionId execId, TaskId taskId, String taskType,
-                                      UUID parentTaskRunId, Integer iteration,
-                                      int sequence, Map<String, Object> inputs) {
         return new TaskRun(
                 UUID.randomUUID(), execId, taskId, taskType,
-                parentTaskRunId, iteration,
+                null, null, null,
                 sequence, TaskRunState.PENDING,
                 inputs, null, null, null,
+                null, null, Instant.now(), List.of()
+        );
+    }
+
+    /** A PENDING Child task run of the Task run {@code parentTaskRunId}, which runs {@code childTask}. */
+    public static TaskRun createChild(ExecutionId execId, UUID parentTaskRunId, Integer iteration,
+                                      int sequence, ChildTask childTask) {
+        return new TaskRun(
+                UUID.randomUUID(), execId, childTask.task().id(), childTask.task().type(),
+                parentTaskRunId, iteration, childTask,
+                sequence, TaskRunState.PENDING,
+                Map.of(), null, null, null,
                 null, null, Instant.now(), List.of()
         );
     }
@@ -83,7 +92,7 @@ public record TaskRun(
     // The transitions below carry inputs forward unchanged.
     public TaskRun withInputs(Map<String, Object> resolvedInputs) {
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, state,
                 resolvedInputs, outputs, errorMessage, errorCode,
                 startedAt, endedAt, createdAt,
@@ -102,7 +111,7 @@ public record TaskRun(
             next.add(Attempt.running(latestAttemptNumber() + 1));
         }
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, TaskRunState.RUNNING,
                 inputs, outputs, errorMessage, errorCode,
                 startedAt == null ? Instant.now() : startedAt, endedAt, createdAt,
@@ -114,7 +123,7 @@ public record TaskRun(
      */
     public TaskRun attemptFailed(String errorCode, String errorMessage) {
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, state,
                 inputs, outputs, this.errorMessage, this.errorCode,
                 startedAt, endedAt, createdAt,
@@ -126,7 +135,7 @@ public record TaskRun(
         var next = new ArrayList<>(attempts);
         next.add(Attempt.planned(latestAttemptNumber() + 1, earliestStartAt));
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, state,
                 inputs, outputs, errorMessage, errorCode,
                 startedAt, endedAt, createdAt,
@@ -135,7 +144,7 @@ public record TaskRun(
 
     public TaskRun succeeded(Map<String, Object> outs) {
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, TaskRunState.SUCCESS,
                 inputs, outs, null, null,
                 startedAt, Instant.now(), createdAt,
@@ -144,7 +153,7 @@ public record TaskRun(
 
     public TaskRun failed(String errorCode, String errorMessage) {
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, TaskRunState.FAILED,
                 inputs, outputs, errorMessage, errorCode,
                 startedAt, Instant.now(), createdAt,
@@ -158,7 +167,7 @@ public record TaskRun(
     public TaskRun cancelled(String errorMessage) {
         var kept = plannedAttempt().isPresent() ? attempts.subList(0, attempts.size() - 1) : attempts;
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, state,
                 inputs, outputs, this.errorMessage, this.errorCode,
                 startedAt, endedAt, createdAt,
@@ -168,7 +177,7 @@ public record TaskRun(
     /** Marks a Task run that never started as SKIPPED: it will not run. */
     public TaskRun skipped() {
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, TaskRunState.SKIPPED,
                 inputs, outputs, errorMessage, errorCode,
                 startedAt, endedAt, createdAt,
@@ -178,7 +187,7 @@ public record TaskRun(
     /** The Task run waits until a wake time; its running Attempt ended with {@code outs}. */
     public TaskRun waiting(Map<String, Object> outs) {
         return new TaskRun(id, executionId, taskId, taskType,
-                parentTaskRunId, iteration,
+                parentTaskRunId, iteration, childTask,
                 sequence, TaskRunState.WAITING,
                 inputs, outs, null, null,
                 startedAt, Instant.now(), createdAt,

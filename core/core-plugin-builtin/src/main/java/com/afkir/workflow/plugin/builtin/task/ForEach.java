@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 import java.util.Map;
 
-@Plugin(id = "io.workflowplatform.builtin.ForEach", version = "1.0.0")
+@Plugin(id = "io.workflowplatform.builtin.ForEach", version = "2.0.0")
 @Component
 public class ForEach implements FlowableTask<ForEach.Input> {
 
@@ -42,7 +42,7 @@ public class ForEach implements FlowableTask<ForEach.Input> {
 
             for (var spec : input.tasks()) {
                 subTasks.add(new SubTaskDefinition(
-                        spec.id() + "_" + i,
+                        spec.id(),
                         spec.type(),
                         spec.config(),
                         iterCtx
