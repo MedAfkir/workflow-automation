@@ -92,6 +92,13 @@ final class InMemoryTaskRunRepository implements TaskRunRepository {
         return all().stream().filter(TaskRun::isRoot).findFirst().orElseThrow();
     }
 
+    List<TaskRun> childRuns() {
+        return all().stream()
+                .filter(taskRun -> !taskRun.isRoot())
+                .sorted(Comparator.comparingInt(TaskRun::sequence))
+                .toList();
+    }
+
     List<TaskRun> byTaskId(String taskId) {
         return all().stream().filter(tr -> tr.taskId().value().equals(taskId)).toList();
     }

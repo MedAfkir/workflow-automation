@@ -80,7 +80,7 @@ public class WorkflowRunner {
         var leaseRenewer = startLeaseRenewer(executionId, lease, cancellation);
 
         try {
-            runTaskRuns(planner, sequence, cancellation, concurrencyMax);
+            runTaskRuns(planner, cancellation, concurrencyMax);
             return conclude(planner, workingExecution, cancellation);
         } finally {
             leaseRenewer.shutdown();
@@ -95,19 +95,17 @@ public class WorkflowRunner {
     /**
      * Starts every ready Task run up to {@code concurrencyMax} in flight, records each one as
      * it completes, and returns once nothing is in flight and nothing is ready, or once
-     * cancelled and the Task runs in flight have completed. A completion that trips FAIL_FAST
-     * cancels the scope, which interrupts the Task runs in flight; they are recorded once
-     * they have ended. The planner and the Task runs in flight are only ever touched on this
-     * thread.
+     * cancelled and the Task runs in flight have completed. Once FAIL_FAST trips, the scope is
+     * cancelled, which interrupts the Task runs in flight; they are recorded once they have
+     * ended. The planner and the Task runs in flight are only ever touched on this thread.
      */
     private void runTaskRuns(ExecutionPlanner planner,
-                             TaskRunSequence sequence,
                              CancellationToken cancellation,
                              Integer concurrencyMax) {
         var completions = new LinkedBlockingQueue<Completion>();
         var inFlight = new HashMap<UUID, StartedTaskRun>();
         try (var scope = StructuredTaskScope.open(
-                Joiner.<Completion>allUntil(completed -> tripsFailFast(completed, cancellation)),
+                new FailFastJoiner(planner, cancellation),
                 cfg -> cfg.withName("execution-task-runs")
                           .withThreadFactory(Thread.ofVirtual().factory()))) {
             try {
@@ -123,7 +121,7 @@ public class WorkflowRunner {
                             // Queued before the forked work returns, so the completion that trips
                             // FAIL_FAST is recorded ahead of every Task run its cancel interrupts.
                             scope.fork(() -> {
-                                var completion = work(started, sequence, cancellation);
+                                var completion = work(started, cancellation);
                                 completions.add(completion);
                                 return completion;
                             });
@@ -143,6 +141,10 @@ public class WorkflowRunner {
                     if (completion != null) {
                         inFlight.remove(completion.started().taskRun().id());
                         planner.record(completion.started(), completion.outcome());
+                        // FAIL_FAST can trip on an outcome that does not trip it by itself, such
+                        // as a Child task run's failure ending its parent. The Joiner only sees
+                        // the trip when a fork asks it, so this one does.
+                        if (planner.failFastTripped() && !scope.isCancelled()) scope.fork(() -> null);
                     }
                 }
             } catch (InterruptedException e) {
@@ -167,17 +169,42 @@ public class WorkflowRunner {
         }
     }
 
-    // Runs on the worker that completed, so it reads only the immutable snapshot. Once the lease
-    // is lost or a Kill is requested, the Task runs in flight are awaited as before, not interrupted.
-    private static boolean tripsFailFast(Subtask<Completion> completed, CancellationToken cancellation) {
-        return !cancellation.isCancelled()
-                && completed.state() == Subtask.State.SUCCESS
-                && completed.get().tripsFailFast();
+    // Cancels the scope once FAIL_FAST trips. Once the lease is lost or a Kill is requested, the
+    // Task runs in flight are awaited as before, not interrupted.
+    private static final class FailFastJoiner implements Joiner<Completion, Void> {
+        private final ExecutionPlanner planner;
+        private final CancellationToken cancellation;
+
+        FailFastJoiner(ExecutionPlanner planner, CancellationToken cancellation) {
+            this.planner = planner;
+            this.cancellation = cancellation;
+        }
+
+        // Called by fork(), which only the runner thread may call, so it may read the planner.
+        @Override
+        public boolean onFork(Subtask<Completion> forked) {
+            Joiner.super.onFork(forked);
+            return !cancellation.isCancelled() && planner.failFastTripped();
+        }
+
+        // Called on the worker that completed, so it reads only the immutable snapshot.
+        @Override
+        public boolean onComplete(Subtask<Completion> completed) {
+            Joiner.super.onComplete(completed);
+            return !cancellation.isCancelled()
+                    && completed.state() == Subtask.State.SUCCESS
+                    && completed.get().tripsFailFast();
+        }
+
+        @Override
+        public Void result() {
+            return null;
+        }
     }
 
-    private Completion work(StartedTaskRun started, TaskRunSequence sequence, CancellationToken cancellation) {
+    private Completion work(StartedTaskRun started, CancellationToken cancellation) {
         try {
-            return new Completion(started, stepExecutor.execute(started, sequence, cancellation));
+            return new Completion(started, stepExecutor.execute(started, cancellation));
         } catch (Throwable t) {
             log.error("Task run {} of task {} crashed: {}",
                     started.taskRun().id(), started.task().id().value(), t.toString(), t);

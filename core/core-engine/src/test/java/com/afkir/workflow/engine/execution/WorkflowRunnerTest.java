@@ -51,7 +51,6 @@ import static com.afkir.workflow.engine.execution.WorkflowFixtures.execution;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.retrying;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.revision;
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.task;
-import static java.util.function.Predicate.not;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -87,7 +86,7 @@ class WorkflowRunnerTest {
                 ns -> RunContextImpl.noopSecrets(), event -> { });
         var flowableExecutor = new FlowableExecutor(registry, mapper, renderer,
                 ns -> RunContextImpl.noopSecrets(), event -> { });
-        var stepExecutor = new StepExecutor(taskExecutor, flowableExecutor, registry, taskRuns);
+        var stepExecutor = new StepExecutor(taskExecutor, flowableExecutor, registry);
         runner = new WorkflowRunner(workflows, executions, taskRuns, new GrantedLeases(), stepExecutor);
     }
 
@@ -171,7 +170,7 @@ class WorkflowRunnerTest {
     }
 
     @Test
-    void shouldSaveHowAChildTaskRunEndedWhenFailFastInterruptsItsParent() throws Exception {
+    void shouldCancelTheChildTaskRunInFlightAndItsParentWhenFailFastTrips() throws Exception {
         var revision = revision(ErrorHandling.FAIL_FAST, null,
                 dependingOn(forEach("loop", List.of("a"), Map.of(
                         "id", "item", "type", BLOCKING, "config", Map.of()))),
@@ -184,9 +183,24 @@ class WorkflowRunnerTest {
         var execution = running.get(10, TimeUnit.SECONDS);
         assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
         assertThat(taskRuns.onlyRun("loop").errorCode()).isEqualTo("CANCELLED");
-        assertThat(childRuns())
-                .extracting(TaskRun::state, TaskRun::errorCode)
-                .containsExactly(tuple(TaskRunState.FAILED, "INTERRUPTED"));
+        assertThat(taskRuns.childRuns())
+                .extracting(TaskRun::state, TaskRun::errorCode, TaskRun::errorMessage)
+                .containsExactly(tuple(TaskRunState.FAILED, "CANCELLED", "Cancelled: Task broken failed: Released to fail"));
+    }
+
+    @Test
+    void shouldCancelTheTaskRunsInFlightWhenAForEachFailsBecauseOfItsChildUnderFailFast() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("blocking", BLOCKING, Map.of())),
+                dependingOn(forEach("loop", List.of("boom"), Map.of(
+                        "id", "item", "type", FAILING, "config", Map.of("failOn", "boom", "value", "{{ value }}")))));
+
+        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(execution.errorMessage())
+                .isEqualTo("Task loop failed: Child item of Iteration 0 failed: Fail requested for value=boom");
+        assertThat(taskRuns.onlyRun("blocking").errorCode()).isEqualTo("CANCELLED");
     }
 
     @Test
@@ -308,6 +322,40 @@ class WorkflowRunnerTest {
     }
 
     @Test
+    void shouldRunAtMostItsConcurrencyOfIterationsOfAForEachAtOnceWithTheChildrenOfEachInOrder() {
+        var loop = task("loop", FOR_EACH, Map.of(
+                "values", List.of(0, 1, 2, 3, 4, 5),
+                "concurrency", 3,
+                "tasks", List.of(
+                        Map.of("id", "fetch", "type", SLOW, "config", Map.of("durationMs", 100)),
+                        Map.of("id", "log_item", "type", SLOW, "config", Map.of("durationMs", 10)))));
+
+        var execution = run(revision(loop));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(slow.peakActive()).isEqualTo(3);
+        assertThat(slow.totalRuns()).isEqualTo(12);
+        for (int iteration = 0; iteration < 6; iteration++) {
+            assertThat(childRun("log_item", iteration).startedAt())
+                    .isAfterOrEqualTo(childRun("fetch", iteration).endedAt());
+        }
+    }
+
+    @Test
+    void shouldCountChildTaskRunsInConcurrencyMax() {
+        var loop = task("loop", FOR_EACH, Map.of(
+                "values", List.of(0, 1, 2, 3, 4, 5),
+                "concurrency", 6,
+                "tasks", List.of(Map.of("id", "item", "type", SLOW, "config", Map.of("durationMs", 100)))));
+
+        var execution = run(revision(ErrorHandling.FAIL_FAST, 2, loop));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(slow.peakActive()).isEqualTo(2);
+        assertThat(slow.totalRuns()).isEqualTo(6);
+    }
+
+    @Test
     void shouldSaveTheOutputsOfAParallelForEachOnItsTaskRun() {
         var loop = task("loop", FOR_EACH, Map.of(
                 "values", List.of("a", "b"),
@@ -319,7 +367,7 @@ class WorkflowRunnerTest {
         assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
         var loopRun = taskRuns.onlyRun("loop");
         assertThat(loopRun.state()).isEqualTo(TaskRunState.SUCCESS);
-        assertThat(loopRun.outputs()).containsOnlyKeys("item_0", "item_1");
+        assertThat(loopRun.outputs()).isEqualTo(Map.of("item", List.of(Map.of("durationMs", 10), Map.of("durationMs", 10))));
     }
 
     @Test
@@ -330,26 +378,34 @@ class WorkflowRunnerTest {
                 sleeping("after_loop", 10)));
 
         assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
-        var children = childRuns();
+        var children = taskRuns.childRuns();
         assertThat(children).extracting(TaskRun::state)
                 .containsExactly(TaskRunState.SUCCESS, TaskRunState.SUCCESS);
-        assertThat(taskRuns.onlyRun("loop").outputs()).isEqualTo(Map.of("spawned", 2));
+        assertThat(taskRuns.onlyRun("loop").outputs())
+                .isEqualTo(Map.of("item", List.of(Map.of("durationMs", 50), Map.of("durationMs", 50))));
         var lastChildEnd = children.stream().map(TaskRun::endedAt).max(Comparator.naturalOrder()).orElseThrow();
         assertThat(taskRuns.onlyRun("after_loop").startedAt()).isAfterOrEqualTo(lastChildEnd);
     }
 
     @Test
-    void shouldFailAForEachWhoseChildFailedAndRunNoLaterChild() {
-        var execution = run(revision(
-                forEach("loop", List.of("ok", "boom", "never"), Map.of(
-                        "id", "item", "type", FAILING,
-                        "config", Map.of("failOn", "boom", "value", "{{ value }}"))),
-                sleeping("after_loop", 10)));
+    void shouldFailAForEachWhoseChildFailedAndRunNoLaterChildOfItsIteration() {
+        var loop = task("loop", FOR_EACH, Map.of(
+                "values", List.of("ok", "boom"),
+                "tasks", List.of(
+                        Map.of("id", "item", "type", FAILING, "config", Map.of("failOn", "boom", "value", "{{ value }}")),
+                        Map.of("id", "after_item", "type", SLOW, "config", Map.of("durationMs", 10)))));
+
+        var execution = run(revision(loop, sleeping("after_loop", 10)));
 
         assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
         assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.FAILED);
-        assertThat(childRuns()).extracting(TaskRun::state)
-                .containsExactly(TaskRunState.SUCCESS, TaskRunState.FAILED);
+        assertThat(taskRuns.childRuns())
+                .extracting(child -> child.taskId().value(), TaskRun::iteration, TaskRun::state)
+                .containsExactly(
+                        tuple("item", 0, TaskRunState.SUCCESS),
+                        tuple("after_item", 0, TaskRunState.SUCCESS),
+                        tuple("item", 1, TaskRunState.FAILED),
+                        tuple("after_item", 1, TaskRunState.SKIPPED));
         assertThat(taskRuns.onlyRun("after_loop").state()).isEqualTo(TaskRunState.SKIPPED);
     }
 
@@ -366,11 +422,11 @@ class WorkflowRunnerTest {
         return runner.run(suspended.id(), LEASE);
     }
 
-    private List<TaskRun> childRuns() {
-        return taskRuns.all().stream()
-                .filter(not(TaskRun::isRoot))
-                .sorted(Comparator.comparingInt(TaskRun::sequence))
-                .toList();
+    private TaskRun childRun(String taskId, int iteration) {
+        return taskRuns.childRuns().stream()
+                .filter(child -> child.taskId().value().equals(taskId) && child.iteration() == iteration)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("No Child task run " + taskId + " of Iteration " + iteration));
     }
 
     private static TaskDefinition sleeping(String id, int durationMs) {

@@ -30,6 +30,10 @@ public class TaskRunEntity {
     @Column
     private Integer iteration;
 
+    @Type(JsonBinaryType.class)
+    @Column(name = "child_task", columnDefinition = "jsonb")
+    private JsonNode childTask;
+
     @Column(nullable = false)
     private int sequence;
 
@@ -79,6 +83,9 @@ public class TaskRunEntity {
 
     public Integer getIteration() { return iteration; }
     public void setIteration(Integer iteration) { this.iteration = iteration; }
+
+    public JsonNode getChildTask() { return childTask; }
+    public void setChildTask(JsonNode childTask) { this.childTask = childTask; }
 
     public int getSequence() { return sequence; }
     public void setSequence(int sequence) { this.sequence = sequence; }

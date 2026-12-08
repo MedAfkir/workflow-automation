@@ -27,7 +27,7 @@ public record StartedTaskRun(TaskRun taskRun, TaskDefinition task, ExecutionCont
     public boolean tripsFailFast(Outcome outcome) {
         return failureTripsFailFast && !retries(outcome) && switch (outcome) {
             case Outcome.Failed _, Outcome.Crashed _ -> true;
-            case Outcome.Succeeded _, Outcome.WaitUntil _ -> false;
+            case Outcome.Succeeded _, Outcome.WaitUntil _, Outcome.Spawned _ -> false;
         };
     }
 }

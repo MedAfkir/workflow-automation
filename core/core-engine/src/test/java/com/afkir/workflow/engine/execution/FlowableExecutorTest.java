@@ -162,13 +162,13 @@ class FlowableExecutorTest {
         var children = ((StepResult.Spawn) result).children();
         assertThat(children).hasSize(3);
 
-        assertThat(children.get(0).taskDef().id().value()).isEqualTo("item_0");
+        assertThat(children.get(0).taskDef().id().value()).isEqualTo("item");
         assertThat(children.get(0).iteration()).isEqualTo(0);
         assertThat(children.get(0).contextOverrides())
                 .containsEntry("value", "a")
                 .containsEntry("index", 0);
 
-        assertThat(children.get(2).taskDef().id().value()).isEqualTo("item_2");
+        assertThat(children.get(2).taskDef().id().value()).isEqualTo("item");
         assertThat(children.get(2).iteration()).isEqualTo(2);
         assertThat(children.get(2).contextOverrides())
                 .containsEntry("value", "c")
@@ -190,35 +190,7 @@ class FlowableExecutorTest {
                 assertThat(child.parentTaskRunId()).isEqualTo(parentTaskRunId));
     }
 
-    @Test
-    void foreach_propagates_concurrency_into_spawn_for_step_executor_to_consume() {
-        
-        var step = task("flowable", "io.workflowplatform.builtin.ForEach", Map.of(
-                "values", List.of("a", "b", "c"),
-                "concurrency", 5,
-                "tasks", List.of(Map.of("id", "log", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
-        ));
 
-        var result = executor.execute(step, context(execution()));
-
-        var spawn = (StepResult.Spawn) result;
-        assertThat(spawn.concurrency()).isEqualTo(5);
-        assertThat(spawn.children()).hasSize(3);
-    }
-
-    @Test
-    void if_propagates_null_concurrency_so_branches_run_sequentially() {
-        
-        var step = task("flowable", "io.workflowplatform.builtin.If", Map.of(
-                "condition", "true",
-                "then", List.of(Map.of("id", "a", "type", "io.workflowplatform.builtin.Log", "config", Map.of()))
-        ));
-
-        var result = executor.execute(step, context(execution()));
-
-        var spawn = (StepResult.Spawn) result;
-        assertThat(spawn.concurrency()).isNull();
-    }
 
     @Test
     void foreach_with_empty_values_returns_spawn_of_zero_children() {
