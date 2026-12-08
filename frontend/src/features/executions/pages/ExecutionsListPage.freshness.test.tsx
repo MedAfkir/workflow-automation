@@ -8,6 +8,7 @@ import { blurPage, hidePage, showPage } from '@/test/pageVisibility';
 import { renderApp } from '@/test/renderApp';
 
 const EXECUTIONS = '/api/v1/executions';
+const WORKFLOWS = '/api/v1/workflows';
 const REFRESH_MS = 5_000;
 
 beforeEach(() => {
@@ -127,6 +128,39 @@ test('shouldSayStaleAtOnceWhenTheFirstRefreshAfterBecomingVisibleFails', async (
   expect(freshness()).toBe('stale since 12:00:00');
 });
 
+test('shouldSayUpdatingWhenTheListReopensOnCachedDataUntilItsRefreshAnswers', async () => {
+  const api = fakeApi();
+  api.get(EXECUTIONS, () => [anExecution()]);
+  api.get(WORKFLOWS, () => []);
+  const { user } = await openTheList();
+  await user.click(screen.getByRole('link', { name: 'Namespaces' }));
+  await passTime(2 * REFRESH_MS);
+  let answer: (executions: unknown) => void = () => {};
+  api.get(EXECUTIONS, () => new Promise((resolve) => (answer = resolve)));
+
+  await user.click(screen.getByRole('link', { name: 'Executions' }));
+  expect(freshness()).toBe('updating...');
+
+  await act(() => answer([anExecution()]));
+  await passTime(500);
+  expect(freshness()).toBe('up to date');
+});
+
+test('shouldSayStaleAtOnceWhenTheFirstRefreshAfterReopeningTheListFails', async () => {
+  const api = fakeApi();
+  api.get(EXECUTIONS, () => [anExecution()]);
+  api.get(WORKFLOWS, () => []);
+  const { user } = await openTheList();
+  await user.click(screen.getByRole('link', { name: 'Namespaces' }));
+  await passTime(2 * REFRESH_MS);
+  api.get(EXECUTIONS, unavailable);
+
+  await user.click(screen.getByRole('link', { name: 'Executions' }));
+  await passTime(500);
+
+  expect(freshness()).toBe('stale since 12:00:00');
+});
+
 test('shouldCountRefreshesAsFailedWhileTheBrowserIsOffline', async () => {
   const api = fakeApi();
   api.get(EXECUTIONS, () => [anExecution()]);
@@ -142,8 +176,9 @@ test('shouldCountRefreshesAsFailedWhileTheBrowserIsOffline', async () => {
 });
 
 async function openTheList() {
-  renderApp('/executions');
+  const view = renderApp('/executions');
   await passTime(500);
+  return view;
 }
 
 function passTime(ms: number) {

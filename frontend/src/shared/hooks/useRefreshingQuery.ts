@@ -28,7 +28,7 @@ export function useRefreshingQuery<T>(
     retry: false,
     networkMode: 'always',
   });
-  const freshness = useFreshness(queryKey, query.dataUpdatedAt);
+  const freshness = useFreshness(queryKey, query.dataUpdatedAt, query.isFetching);
   return { ...query, freshness };
 }
 
@@ -54,8 +54,16 @@ function nextState(state: RefreshState, event: RefreshEvent): RefreshState {
   }
 }
 
-function useFreshness(queryKey: QueryKey, dataUpdatedAt: number): Freshness | undefined {
-  const [state, dispatch] = useReducer(nextState, { phase: 'up-to-date', failures: 0 });
+function opensOn(refreshingCachedData: boolean): RefreshState {
+  return { phase: refreshingCachedData ? 'updating' : 'up-to-date', failures: 0 };
+}
+
+function useFreshness(
+  queryKey: QueryKey,
+  dataUpdatedAt: number,
+  isFetching: boolean,
+): Freshness | undefined {
+  const [state, dispatch] = useReducer(nextState, dataUpdatedAt > 0 && isFetching, opensOn);
   const queryCache = useQueryClient().getQueryCache();
   const queryHash = hashKey(queryKey);
 
