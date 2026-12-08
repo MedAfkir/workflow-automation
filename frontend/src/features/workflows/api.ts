@@ -1,5 +1,3 @@
-import { parse as parseYaml } from 'yaml';
-
 import { apiGet, apiPost } from '@/shared/api/client';
 import { DEMO_MODE } from '@/shared/lib/env';
 
@@ -29,8 +27,16 @@ interface WorkflowDetailWire {
   enabled: boolean;
   currentRevision: number;
   sourceYaml: string;
+  tasks: WorkflowTaskWire[];
   createdAt: string;
   updatedAt: string;
+}
+
+interface WorkflowTaskWire {
+  id: string;
+  type: string;
+  dependsOn: string[];
+  explicitDependencies: boolean;
 }
 
 interface RevisionWire {
@@ -50,36 +56,8 @@ interface TriggerWire {
   errorMessage: string | null;
 }
 
-interface RawYamlTask {
-  id?: unknown;
-  type?: unknown;
-  dependsOn?: unknown;
-}
-
 export interface RunWorkflowResult {
   id: string;
-}
-
-export function parseTasks(sourceYaml: string): WorkflowTask[] {
-  try {
-    const doc = parseYaml(sourceYaml) as { tasks?: RawYamlTask[] } | null;
-    const tasks = doc && Array.isArray(doc.tasks) ? doc.tasks : [];
-    return tasks
-      .filter((t): t is RawYamlTask => !!t && typeof t.id === 'string')
-      .map((t) => {
-        const dependsOn = Array.isArray(t.dependsOn)
-          ? t.dependsOn.filter((d): d is string => typeof d === 'string')
-          : [];
-        return {
-          id: String(t.id),
-          type: typeof t.type === 'string' ? t.type : 'unknown',
-          dependsOn,
-          explicitDependencies: dependsOn.length > 0,
-        };
-      });
-  } catch {
-    return [];
-  }
 }
 
 function adaptSummary(w: WorkflowSummaryWire): WorkflowSummary {
@@ -102,9 +80,18 @@ function adaptDetail(w: WorkflowDetailWire): WorkflowDetail {
     enabled: w.enabled,
     currentRevision: w.currentRevision,
     sourceYaml: w.sourceYaml,
-    tasks: parseTasks(w.sourceYaml),
+    tasks: w.tasks.map(adaptTask),
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
+  };
+}
+
+function adaptTask(w: WorkflowTaskWire): WorkflowTask {
+  return {
+    id: w.id,
+    type: w.type,
+    dependsOn: w.dependsOn,
+    explicitDependencies: w.explicitDependencies,
   };
 }
 
