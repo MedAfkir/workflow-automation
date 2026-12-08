@@ -3,6 +3,7 @@ package com.afkir.workflow.domain.execution;
 import com.afkir.workflow.domain.task.TaskId;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,6 +50,24 @@ class TaskRunTest {
 
         assertThat(woken.state()).isEqualTo(TaskRunState.SUCCESS);
         assertThat(woken.attempts()).isEqualTo(waiting.attempts());
+    }
+
+    @Test
+    void shouldKeepTheOutputsGivenToARunningTaskRunOnItAndItsAttemptWhenItFails() {
+        Map<String, Object> outputs = Map.of("fetch", List.of(Map.of("status", 200)));
+
+        var failed = newTaskRun().started().withOutputs(outputs).failed("BOOM", "it broke");
+
+        assertThat(failed.outputs()).isEqualTo(outputs);
+        assertThat(failed.attempts())
+                .extracting(Attempt::state, Attempt::outputs)
+                .containsExactly(tuple(AttemptState.FAILED, outputs));
+    }
+
+    @Test
+    void shouldTellACancelledTaskRunFromOneThatFailed() {
+        assertThat(newTaskRun().started().cancelled("Cancelled: Task broken failed: it broke").isCancelled()).isTrue();
+        assertThat(newTaskRun().started().failed("BOOM", "it broke").isCancelled()).isFalse();
     }
 
     private static TaskRun newTaskRun() {

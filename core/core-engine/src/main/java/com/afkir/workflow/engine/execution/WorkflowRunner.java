@@ -142,7 +142,7 @@ public class WorkflowRunner {
                         inFlight.remove(completion.started().taskRun().id());
                         planner.record(completion.started(), completion.outcome());
                         // FAIL_FAST can trip on an outcome that does not trip it by itself, such
-                        // as a Child task run's failure ending its parent. The Joiner only sees
+                        // as a Child task run's Wait, recorded as a failure. The Joiner only sees
                         // the trip when a fork asks it, so this one does.
                         if (planner.failFastTripped() && !scope.isCancelled()) scope.fork(() -> null);
                     }
