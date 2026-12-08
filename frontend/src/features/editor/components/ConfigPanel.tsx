@@ -233,10 +233,10 @@ function BranchEditor({
   return (
     <section className="flex flex-col gap-2 border-t border-cmd-line pt-4">
       <div className="flex items-center gap-2">
-        <h3 className="font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">
+        <h3 className="font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">
           {branch} branch
         </h3>
-        <span className="font-mono text-2xs tabular-nums text-cmd-fg-mute">{kids.length}</span>
+        <span className="font-mono text-xs tabular-nums text-cmd-fg-mute">{kids.length}</span>
       </div>
 
       {kids.length === 0 ? (

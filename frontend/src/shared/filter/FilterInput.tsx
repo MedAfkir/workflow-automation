@@ -214,7 +214,7 @@ export function FilterInput<T>({
             'rounded-md border border-cmd-line bg-cmd-raised py-1 shadow-lg shadow-black/40',
           )}
         >
-          <li className="px-2.5 pb-1 pt-0.5 font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">
+          <li className="px-2.5 pb-1 pt-0.5 font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">
             {active.mode === 'value' ? (headerField?.label ?? active.key) : 'Filter by'}
           </li>
           {suggestions.map((s, i) => (

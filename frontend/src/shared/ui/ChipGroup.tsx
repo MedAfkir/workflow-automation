@@ -21,7 +21,7 @@ export function ChipGroup<T extends string>({
   return (
     <div className="flex items-center gap-1">
       {label && (
-        <span className="mr-1 font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">
+        <span className="mr-1 font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">
           {label}
         </span>
       )}

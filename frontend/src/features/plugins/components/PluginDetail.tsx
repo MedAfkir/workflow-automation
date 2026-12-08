@@ -123,10 +123,10 @@ export function PluginDetail({ plugin }: PluginDetailProps) {
 
           <section className="mt-8">
             <div className="flex items-baseline gap-2">
-              <h2 className="font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">
+              <h2 className="font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">
                 Config schema
               </h2>
-              <span className="font-mono text-2xs tabular-nums text-cmd-fg-mute">
+              <span className="font-mono text-xs tabular-nums text-cmd-fg-mute">
                 {plugin.properties.length === 0
                   ? '-'
                   : `${plugin.properties.length} ${plugin.properties.length === 1 ? 'property' : 'properties'}`}
@@ -143,7 +143,7 @@ export function PluginDetail({ plugin }: PluginDetailProps) {
                   className={cn(
                     'grid gap-4 px-1 py-2',
                     SCHEMA_GRID,
-                    'font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute',
+                    'font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute',
                   )}
                 >
                   <div>Property</div>
@@ -160,7 +160,7 @@ export function PluginDetail({ plugin }: PluginDetailProps) {
           </section>
 
           <section className="mt-8">
-            <h2 className="font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">
+            <h2 className="font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">
               Reference in a workflow
             </h2>
             <UsageSnippet

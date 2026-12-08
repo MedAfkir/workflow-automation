@@ -29,8 +29,8 @@ export function PluginPalette() {
       aria-label="Plugin palette"
     >
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-cmd-line px-4">
-        <h2 className="font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">Plugins</h2>
-        <span className="font-mono text-2xs tabular-nums text-cmd-fg-mute">
+        <h2 className="font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">Plugins</h2>
+        <span className="font-mono text-xs tabular-nums text-cmd-fg-mute">
           {query ? `${shown} / ${total}` : total}
         </span>
       </div>
@@ -54,7 +54,7 @@ export function PluginPalette() {
         ) : (
           groups.map((g) => (
             <section key={g.category} className="py-1">
-              <h3 className="px-4 pb-1 pt-2 font-mono text-2xs uppercase tracking-[0.12em] text-cmd-fg-mute">
+              <h3 className="px-4 pb-1 pt-2 font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute">
                 {g.category}
               </h3>
               <ul>
