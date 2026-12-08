@@ -1,5 +1,7 @@
 package com.afkir.workflow.engine.execution;
 
+import com.afkir.workflow.domain.execution.FailureCause;
+
 import java.time.Instant;
 import java.util.Map;
 
@@ -16,7 +18,8 @@ public sealed interface Verdict {
         }
     }
 
-    record Failed(String reason) implements Verdict {
+    /** A failure counts; {@code cause} names the first Task run whose failure counts. */
+    record Failed(String reason, FailureCause cause) implements Verdict {
     }
 
     /** The Execution waits and resumes on any instance at {@code until}. */

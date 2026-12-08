@@ -7,11 +7,13 @@ import com.afkir.workflow.domain.execution.ExecutionId;
 import com.afkir.workflow.domain.execution.ExecutionRepository;
 import com.afkir.workflow.domain.execution.ExecutionSearch;
 import com.afkir.workflow.domain.execution.ExecutionState;
+import com.afkir.workflow.domain.execution.FailureCause;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunState;
 import com.afkir.workflow.domain.namespace.NamespaceKey;
 import com.afkir.workflow.domain.task.ErrorHandling;
 import com.afkir.workflow.domain.task.TaskDefinition;
+import com.afkir.workflow.domain.task.TaskId;
 import com.afkir.workflow.domain.workflow.Workflow;
 import com.afkir.workflow.domain.workflow.WorkflowId;
 import com.afkir.workflow.domain.workflow.WorkflowListItem;
@@ -220,6 +222,16 @@ class WorkflowRunnerTest {
         var cancelled = childRun("item", 0);
         assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
         assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void shouldSaveAFailedExecutionWithTheTaskRunThatCausedIt() {
+        var execution = run(revision(sleeping("first", 10), retrying(failing("broken"), 2)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(executions.findById(execution.id())).get()
+                .extracting(Execution::failureCause)
+                .isEqualTo(new FailureCause(new TaskId("broken"), 1, 2));
     }
 
     @Test

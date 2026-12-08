@@ -224,7 +224,7 @@ public class WorkflowRunner {
             }
             case Verdict.Failed failed -> {
                 log.warn("Execution {} failed: {}", executionId, failed.reason());
-                yield saveExecutionState(workingExecution.failed(failed.reason()));
+                yield saveExecutionState(workingExecution.failed(failed.reason(), failed.cause()));
             }
             case Verdict.Suspended suspended -> {
                 log.info("Execution {} suspending until {}", executionId, suspended.until());

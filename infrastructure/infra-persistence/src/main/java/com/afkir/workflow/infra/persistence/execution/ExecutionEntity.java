@@ -53,6 +53,15 @@ public class ExecutionEntity {
     @Column(name = "wait_until")
     private Instant waitUntil;
 
+    @Column(name = "failure_task_id", length = 64)
+    private String failureTaskId;
+
+    @Column(name = "failure_attempt")
+    private Integer failureAttempt;
+
+    @Column(name = "failure_max_attempts")
+    private Integer failureMaxAttempts;
+
     @Column(name = "leased_by", length = 128)
     private String leasedBy;
 
@@ -100,6 +109,15 @@ public class ExecutionEntity {
 
     public Instant getWaitUntil() { return waitUntil; }
     public void setWaitUntil(Instant waitUntil) { this.waitUntil = waitUntil; }
+
+    public String getFailureTaskId() { return failureTaskId; }
+    public void setFailureTaskId(String failureTaskId) { this.failureTaskId = failureTaskId; }
+
+    public Integer getFailureAttempt() { return failureAttempt; }
+    public void setFailureAttempt(Integer failureAttempt) { this.failureAttempt = failureAttempt; }
+
+    public Integer getFailureMaxAttempts() { return failureMaxAttempts; }
+    public void setFailureMaxAttempts(Integer failureMaxAttempts) { this.failureMaxAttempts = failureMaxAttempts; }
 
     public String getLeasedBy() { return leasedBy; }
     public void setLeasedBy(String leasedBy) { this.leasedBy = leasedBy; }

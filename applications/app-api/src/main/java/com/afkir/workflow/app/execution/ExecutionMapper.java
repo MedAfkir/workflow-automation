@@ -4,9 +4,11 @@ import com.afkir.workflow.app.execution.dto.AttemptResponse;
 import com.afkir.workflow.app.execution.dto.ExecutionDetailResponse;
 import com.afkir.workflow.app.execution.dto.ExecutionResponse;
 import com.afkir.workflow.app.execution.dto.ExecutionSummaryResponse;
+import com.afkir.workflow.app.execution.dto.FailureCauseResponse;
 import com.afkir.workflow.app.execution.dto.TaskRunResponse;
 import com.afkir.workflow.domain.execution.Attempt;
 import com.afkir.workflow.domain.execution.Execution;
+import com.afkir.workflow.domain.execution.ExecutionState;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.task.TaskDefinition;
 import com.afkir.workflow.domain.task.TaskDependencies;
@@ -71,7 +73,15 @@ public final class ExecutionMapper {
                 e.errorMessage(),
                 e.startedAt(),
                 e.endedAt(),
-                e.createdAt());
+                e.createdAt(),
+                failureCauseOf(e));
+    }
+
+    private static FailureCauseResponse failureCauseOf(Execution e) {
+        var cause = e.failureCause();
+        return e.state() != ExecutionState.FAILED || cause == null
+                ? null
+                : new FailureCauseResponse(cause.taskId().value(), cause.attempt(), cause.maxAttempts());
     }
 
     public static TaskRunResponse toResponse(TaskRun r, TaskDefinitionLookup ctx) {

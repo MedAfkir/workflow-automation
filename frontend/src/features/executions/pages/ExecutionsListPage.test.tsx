@@ -109,6 +109,25 @@ test('shouldApplyAStatusButtonAtOnceKeepingTheRestOfTheField', async () => {
   expect(listedExecutionIds()).toEqual(['exec-greet']);
 });
 
+test('shouldNameTheTaskThatCausedAFailureAndItsAttemptOutOfTheMaximumUnderItsStatus', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => [
+    anExecution({
+      id: 'exec-failed',
+      state: 'FAILED',
+      failureCause: { taskId: 'fetch_billing', attempt: 3, maxAttempts: 3 },
+    }),
+    anExecution({ id: 'exec-killed', state: 'KILLED' }),
+  ]);
+
+  renderApp('/executions');
+
+  const failed = await screen.findByRole('link', { name: /failed, fetch_billing attempt 3 of 3,/ });
+  expect(failed.textContent).toContain('fetch_billing 3/3');
+  const killed = screen.getByRole('link', { name: /killed/ });
+  expect(killed.textContent).not.toMatch(/\d+\/\d+/);
+});
+
 async function renderGreetGreenAndSync() {
   const api = fakeApi();
   api.get('/api/v1/executions', () => [

@@ -15,5 +15,6 @@ public record ExecutionSummaryResponse(
         String errorMessage,
         Instant startedAt,
         Instant endedAt,
-        Instant createdAt) {
+        Instant createdAt,
+        FailureCauseResponse failureCause) {
 }

@@ -2,6 +2,7 @@ package com.afkir.workflow.engine.execution;
 
 import com.afkir.workflow.domain.execution.ChildTask;
 import com.afkir.workflow.domain.execution.Execution;
+import com.afkir.workflow.domain.execution.FailureCause;
 import com.afkir.workflow.domain.execution.TaskRun;
 import com.afkir.workflow.domain.execution.TaskRunRepository;
 import com.afkir.workflow.domain.execution.TaskRunState;
@@ -100,6 +101,7 @@ public final class ExecutionPlanner {
     private final Map<UUID, Parent> parents = new LinkedHashMap<>();
     private final Map<UUID, TaskRun> children = new HashMap<>();
     private String failFastReason;
+    private TaskRun firstFailure;
 
     public ExecutionPlanner(TaskRunRepository taskRuns, TaskRunSequence sequence, InstantSource clock) {
         this.taskRuns = taskRuns;
@@ -113,6 +115,8 @@ public final class ExecutionPlanner {
      * SUCCESS, FAILED or SKIPPED Task run is final and never runs again: a SUCCESS one's outputs
      * feed its dependents, and a FAILED one has the consequences it had when it failed, as in
      * {@link #record}, except that a Task downstream of it that already has a Task run keeps it.
+     * FAILED ones are taken up before Cancelled task runs, so that FAIL_FAST and the verdict name
+     * the failure that cancelled them.
      * A Waiting one keeps holding back its dependents until the wake time in its outputs
      * ({@code until}), and {@link #ready()} saves it as SUCCESS once that time has been reached;
      * without {@code until} it is due at once. A Waiting Child task run holds back the rest of
@@ -182,8 +186,13 @@ public final class ExecutionPlanner {
             }
         }
         // Settled once every planned Attempt is known, so that tripping FAIL_FAST cancels them
-        // all; FAILED ones first, so that FAIL_FAST names a Task that failed, not a lost worker.
+        // all; FAILED ones first, so that FAIL_FAST names a Task that failed, not a lost worker,
+        // and Cancelled task runs after the failure that cancelled them.
+        failed.sort(Comparator.comparing(TaskRun::isCancelled));
         failed.forEach(row -> taskRunEnded(taskOf(row), row));
+        if (firstFailure != null) {
+            firstFailure = failedOnItsOwn(firstFailure, childRunsByParent);
+        }
         leftRunning.forEach(this::closeAsWorkerLost);
         // A worker may have stopped after the last child of a parent settled, before the parent ended.
         List.copyOf(parents.values()).forEach(this::endWhenSettled);
@@ -365,6 +374,9 @@ public final class ExecutionPlanner {
         var parent = parentOf(child);
         if (child.state() == TaskRunState.FAILED) {
             skipTheRestOfTheIterationOf(parent, child);
+            if (failureCounts(rootTaskOf(child))) {
+                nameIfFirstFailure(child);
+            }
             if (childFailureTripsFailFast(child)) {
                 tripFailFast(child);
             }
@@ -466,12 +478,15 @@ public final class ExecutionPlanner {
         return failureCounts(task) && revision.definition().errorHandling() == ErrorHandling.FAIL_FAST;
     }
 
-    // A child's failure ends its parent FAILED, so it trips FAIL_FAST when its parent's would.
-    private boolean childFailureTripsFailFast(TaskRun child) {
+    // A child's failure ends its parent FAILED, so it counts, and trips FAIL_FAST, when its root
+    // Task's failure would.
+    private TaskDefinition rootTaskOf(TaskRun child) {
         var parent = parentOf(child);
-        return parent.taskRun().isRoot()
-                ? failureTripsFailFast(parent.task())
-                : childFailureTripsFailFast(parent.taskRun());
+        return parent.taskRun().isRoot() ? parent.task() : rootTaskOf(parent.taskRun());
+    }
+
+    private boolean childFailureTripsFailFast(TaskRun child) {
+        return failureTripsFailFast(rootTaskOf(child));
     }
 
     private boolean isSettledForDependents(TaskId taskId) {
@@ -487,6 +502,7 @@ public final class ExecutionPlanner {
         if (!failureCounts(task)) {
             return;
         }
+        nameIfFirstFailure(failed);
         skipDownstreamOf(task.id());
         if (failureTripsFailFast(task)) {
             tripFailFast(failed);
@@ -503,6 +519,31 @@ public final class ExecutionPlanner {
         cancelWaitingTaskRuns();
         skipNotStarted(taskId -> true);
         skipPendingChildren();
+    }
+
+    // Named before FAIL_FAST trips, so never one of the Task runs it cancels. A parent fails only
+    // after its child did, so the child is named.
+    private void nameIfFirstFailure(TaskRun failed) {
+        if (firstFailure == null) {
+            firstFailure = failed;
+        }
+    }
+
+    // The Child task run, at any depth, whose error a parent that failed took: its first child
+    // that failed and was not cancelled. The Task run itself when the saved rows hold none.
+    private static TaskRun failedOnItsOwn(TaskRun failed, Map<UUID, List<TaskRun>> childRunsByParent) {
+        return childRunsByParent.getOrDefault(failed.id(), List.of()).stream()
+                .filter(child -> child.state() == TaskRunState.FAILED && !child.isCancelled())
+                .findFirst()
+                .map(child -> failedOnItsOwn(child, childRunsByParent))
+                .orElse(failed);
+    }
+
+    // A Child task run is never retried.
+    private FailureCause causeOf(TaskRun failed) {
+        var retryPolicy = failed.isRoot() ? taskOf(failed.taskId()).retryPolicy() : null;
+        return new FailureCause(failed.taskId(), failed.latestAttemptNumber(),
+                retryPolicy == null ? 1 : retryPolicy.maxAttempts());
     }
 
     // Built ahead of the parents ending FAILED, which they do only once their other children
@@ -619,18 +660,20 @@ public final class ExecutionPlanner {
      * How the Execution ends. Valid only when nothing is in flight and {@link #ready()} is
      * empty. In order: Failed if FAIL_FAST tripped; Suspended until {@link #nextWake()} if a
      * Task run is Waiting or has a planned Attempt; Failed if any failure counts; Succeeded
-     * otherwise.
+     * otherwise. Failed names the first Task run whose failure counted, with its last Attempt and
+     * the maximum its Task's retry policy allows: the one that tripped FAIL_FAST, a Child task run
+     * by its own Task id, never a Cancelled task run.
      */
     public Verdict verdict() {
         if (failFastReason != null) {
-            return new Verdict.Failed(failFastReason);
+            return new Verdict.Failed(failFastReason, causeOf(firstFailure));
         }
         var earliestWake = nextWake();
         if (earliestWake.isPresent()) {
             return new Verdict.Suspended(earliestWake.get());
         }
         if (tasks.stream().anyMatch(task -> states.get(task.id()) == State.FAILED && failureCounts(task))) {
-            return new Verdict.Failed("One or more tasks failed");
+            return new Verdict.Failed("One or more tasks failed", causeOf(firstFailure));
         }
         return new Verdict.Succeeded(outputs);
     }

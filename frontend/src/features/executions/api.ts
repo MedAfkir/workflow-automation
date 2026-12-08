@@ -1,7 +1,14 @@
 import { ApiError, apiGet, apiPost } from '@/shared/api/client';
 import { DEMO_MODE } from '@/shared/lib/env';
 
-import type { Execution, ExecutionState, ExecutionSummary, TaskRun, TriggerType } from './types';
+import type {
+  Execution,
+  ExecutionState,
+  ExecutionSummary,
+  FailureCause,
+  TaskRun,
+  TriggerType,
+} from './types';
 
 export interface ExecutionSummaryWire {
   id: string;
@@ -16,9 +23,10 @@ export interface ExecutionSummaryWire {
   startedAt: string | null;
   endedAt: string | null;
   createdAt: string;
+  failureCause: FailureCause | null;
 }
 
-interface ExecutionResponseWire extends ExecutionSummaryWire {
+interface ExecutionResponseWire extends Omit<ExecutionSummaryWire, 'failureCause'> {
   workflowRevisionId: string;
   inputs: Record<string, unknown>;
   outputs: Record<string, unknown> | null;
@@ -63,6 +71,7 @@ function adaptSummary(w: ExecutionSummaryWire): ExecutionSummary {
     startedAt: w.startedAt,
     endedAt: w.endedAt,
     createdAt: w.createdAt,
+    failureCause: w.failureCause,
   };
 }
 
@@ -107,6 +116,7 @@ function adaptDetail(d: ExecutionDetailWire): Execution {
     startedAt: e.startedAt,
     endedAt: e.endedAt,
     createdAt: e.createdAt,
+    failureCause: null,
     waitUntil: null,
     taskRuns: d.taskRuns.map((t) => adaptTaskRun(t, e.id)),
   };
