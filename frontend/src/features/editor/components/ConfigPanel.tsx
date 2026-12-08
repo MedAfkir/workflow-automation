@@ -5,14 +5,35 @@ import { Link } from 'react-router-dom';
 import type { PluginProperty } from '@/features/plugins';
 import { usePlugins } from '@/features/plugins';
 import { cn } from '@/shared/lib/cn';
+import { ChipGroup, type ChipOption } from '@/shared/ui/ChipGroup';
 
 import { pluginSchema } from '../lib/catalog';
+import { previousTaskId, startOf } from '../lib/dependencies';
 import { branchesFor } from '../lib/flowables';
 import { glyphForType } from '../lib/glyphs';
 import type { Issue } from '../lib/validate';
 import { useEditorStore } from '../store';
-import type { DraftTask } from '../types';
+import type { DraftTask, TaskStart } from '../types';
 import { ConfigField } from './ConfigField';
+
+const START_OPTIONS: readonly ChipOption<TaskStart>[] = [
+  { value: 'previous', label: 'Previous' },
+  { value: 'rightAway', label: 'Right away' },
+  { value: 'chosen', label: 'Chosen' },
+];
+
+function startHint(start: TaskStart, previous: string | undefined): string {
+  switch (start) {
+    case 'previous':
+      return previous
+        ? `After the previous task, ${previous}.`
+        : 'The first task has no previous task, so it starts right away.';
+    case 'rightAway':
+      return 'Right away, as soon as the Execution starts.';
+    case 'chosen':
+      return 'After the tasks you pick below. Until then, it starts right away.';
+  }
+}
 
 interface ConfigPanelProps {
   issues: Issue[];
@@ -76,6 +97,8 @@ function TaskConfig({
   const removeTask = useEditorStore((s) => s.removeTask);
   const connect = useEditorStore((s) => s.connect);
   const disconnect = useEditorStore((s) => s.disconnect);
+  const setStart = useEditorStore((s) => s.setStart);
+  const [pickingTasks, setPickingTasks] = useState(false);
   const [touched, setTouched] = useState<Set<string>>(new Set());
   useEffect(() => setTouched(new Set()), [task.id]);
   const schema = pluginSchema(task.type);
@@ -88,7 +111,14 @@ function TaskConfig({
   };
   const markTouched = (name: string) => setTouched((prev) => new Set(prev).add(name));
   const Icon = glyphForType(task.type);
-  const candidates = allTasks.filter((t) => t.id !== task.id && !task.dependsOn.includes(t.id));
+  const start = pickingTasks ? 'chosen' : startOf(task);
+  const previous = previousTaskId(allTasks, task.id);
+  const chosen = task.dependsOn ?? [];
+  const candidates = allTasks.filter((t) => t.id !== task.id && !chosen.includes(t.id));
+  const chooseStart = (next: TaskStart) => {
+    setPickingTasks(next === 'chosen');
+    setStart(task.id, next);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -126,14 +156,15 @@ function TaskConfig({
         <div className="font-mono text-2xs leading-relaxed text-cmd-fg-mute">{task.type}</div>
 
         <div className="flex flex-col gap-1.5">
-          <span className="font-mono text-xs text-cmd-fg-dim">Depends on</span>
-          {task.dependsOn.length === 0 ? (
+          <span className="font-mono text-xs text-cmd-fg-dim">Starts</span>
+          <ChipGroup options={START_OPTIONS} isActive={(v) => v === start} onSelect={chooseStart} />
+          {chosen.length === 0 ? (
             <p className="font-mono text-2xs leading-relaxed text-cmd-fg-mute">
-              Runs after the previous task by default. Add explicit dependencies to fan in.
+              {startHint(start, previous)}
             </p>
           ) : (
             <div className="flex flex-wrap gap-1.5">
-              {task.dependsOn.map((dep) => (
+              {chosen.map((dep) => (
                 <span
                   key={dep}
                   className="inline-flex items-center gap-1 rounded border border-cmd-line bg-cmd-surface px-1.5 py-0.5 font-mono text-xs text-cmd-fg-dim"
@@ -141,7 +172,10 @@ function TaskConfig({
                   {dep}
                   <button
                     type="button"
-                    onClick={() => disconnect(dep, task.id)}
+                    onClick={() => {
+                      setPickingTasks(false);
+                      disconnect(dep, task.id);
+                    }}
                     aria-label={`Remove dependency on ${dep}`}
                     className="text-cmd-fg-mute outline-none hover:text-run-failed focus-visible:text-run-failed"
                   >
@@ -151,7 +185,7 @@ function TaskConfig({
               ))}
             </div>
           )}
-          {candidates.length > 0 && (
+          {start === 'chosen' && candidates.length > 0 && (
             <select
               value=""
               onChange={(e) => {

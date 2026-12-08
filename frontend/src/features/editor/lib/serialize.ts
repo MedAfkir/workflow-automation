@@ -23,7 +23,7 @@ function toYamlTask(t: DraftTask): Record<string, unknown> {
     id: t.id,
     type: t.type,
   };
-  if (t.dependsOn.length > 0) out.dependsOn = [...t.dependsOn];
+  if (t.dependsOn) out.dependsOn = [...t.dependsOn];
   const config = pruneConfig(t.config);
   for (const [branch, kids] of Object.entries(t.children)) {
     if (kids.length > 0) config[branch] = kids.map(toYamlTask);

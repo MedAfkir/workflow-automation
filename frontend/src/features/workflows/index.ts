@@ -1,3 +1,4 @@
+export { workflowEdges } from './lib/edges';
 export { layoutTasks } from './lib/layout';
 export { WorkflowDetailPage } from './pages/WorkflowDetailPage';
 export { WorkflowsListPage } from './pages/WorkflowsListPage';

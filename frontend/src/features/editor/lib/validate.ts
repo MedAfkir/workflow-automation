@@ -41,7 +41,7 @@ function findCycle(tasks: DraftTask[]): boolean {
   for (const t of tasks) {
     adj.set(
       t.id,
-      t.dependsOn.filter((d) => ids.has(d)),
+      (t.dependsOn ?? []).filter((d) => ids.has(d)),
     );
   }
   const state = new Map<string, 0 | 1 | 2>();
@@ -117,7 +117,7 @@ export function validate(draft: DraftSnapshot): Issue[] {
         message: `Task id "${t.id}" is used more than once.`,
       });
     }
-    for (const dep of t.dependsOn) {
+    for (const dep of t.dependsOn ?? []) {
       if (dep === t.id) {
         issues.push({
           level: 'error',

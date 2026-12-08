@@ -3,8 +3,9 @@ import { create } from 'zustand';
 import type { PluginProperty } from '@/features/plugins';
 
 import { pluginSchema } from './lib/catalog';
+import { dependenciesOf, dependsOnFor } from './lib/dependencies';
 import { branchesFor } from './lib/flowables';
-import type { DraftSnapshot, DraftTask, EditorView } from './types';
+import type { DraftSnapshot, DraftTask, EditorView, TaskStart } from './types';
 
 function coerceDefault(p: PluginProperty): unknown {
   const d = p.defaultValue;
@@ -41,7 +42,6 @@ function makeTask(type: string, taken: Set<string>): DraftTask {
   return {
     id,
     type,
-    dependsOn: [],
     config,
     children,
   };
@@ -80,6 +80,7 @@ interface EditorState extends DraftSnapshot {
   setConfigValue: (id: string, name: string, value: unknown) => void;
   connect: (source: string, target: string) => void;
   disconnect: (source: string, target: string) => void;
+  setStart: (id: string, start: TaskStart) => void;
   addChild: (parentId: string, branch: string, type: string) => void;
   removeChild: (parentId: string, branch: string, childId: string) => void;
   renameChild: (parentId: string, branch: string, childId: string, newId: string) => void;
@@ -141,7 +142,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       tasks: s.tasks
         .filter((t) => t.id !== id)
         .map((t) =>
-          t.dependsOn.includes(id)
+          t.dependsOn?.includes(id)
             ? {
                 ...t,
                 dependsOn: t.dependsOn.filter((d) => d !== id),
@@ -159,7 +160,7 @@ export const useEditorStore = create<EditorState>((set) => ({
             ...t,
             id: newId,
           };
-        if (t.dependsOn.includes(id)) {
+        if (t.dependsOn?.includes(id)) {
           return {
             ...t,
             dependsOn: t.dependsOn.map((d) => (d === id ? newId : d)),
@@ -190,14 +191,14 @@ export const useEditorStore = create<EditorState>((set) => ({
       const exists = s.tasks.some((t) => t.id === source);
       if (!exists || source === target) return s;
       return {
-        tasks: s.tasks.map((t) =>
-          t.id === target && !t.dependsOn.includes(source)
-            ? {
-                ...t,
-                dependsOn: [...t.dependsOn, source],
-              }
-            : t,
-        ),
+        tasks: s.tasks.map((t) => {
+          if (t.id !== target) return t;
+          const current = dependenciesOf(t, s.tasks);
+          return {
+            ...t,
+            dependsOn: current.includes(source) ? current : [...current, source],
+          };
+        }),
         dirty: true,
       };
     }),
@@ -207,9 +208,16 @@ export const useEditorStore = create<EditorState>((set) => ({
         t.id === target
           ? {
               ...t,
-              dependsOn: t.dependsOn.filter((d) => d !== source),
+              dependsOn: t.dependsOn?.filter((d) => d !== source),
             }
           : t,
+      ),
+      dirty: true,
+    })),
+  setStart: (id, start) =>
+    set((s) => ({
+      tasks: s.tasks.map((t) =>
+        t.id === id ? { ...t, dependsOn: dependsOnFor(start, t, s.tasks) } : t,
       ),
       dirty: true,
     })),
