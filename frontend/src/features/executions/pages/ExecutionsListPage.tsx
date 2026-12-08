@@ -13,7 +13,7 @@ import { ExecutionFilters } from '../components/ExecutionFilters';
 import { ExecutionRowSkeleton } from '../components/ExecutionRow';
 import { ExecutionsTable } from '../components/ExecutionsTable';
 import { EXECUTION_COLUMNS, ROW_GRID } from '../components/grid';
-import { useExecutions } from '../queries';
+import { useExecutionsList } from '../queries';
 import type { ExecutionSummary } from '../types';
 
 const EXEC_FILTER_SCHEMA: FilterSchema<ExecutionSummary> = {
@@ -68,7 +68,7 @@ export function ExecutionsListPage() {
     setSubmittedQuery(value);
   };
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const { data, isLoading, isError, error } = useExecutions({ limit: 50 });
+  const { data, isLoading, isError, error, freshness } = useExecutionsList({ limit: 50 });
 
   const filtered = useMemo(() => {
     const match = compileMatcher(submittedQuery, EXEC_FILTER_SCHEMA);
@@ -80,10 +80,7 @@ export function ExecutionsListPage() {
 
   return (
     <div className="flex h-full flex-col bg-cmd-bg font-mono text-cmd-fg">
-      <PageHeader
-        title="Executions"
-        description="Recent runs across all workflows. Refreshes every 5s."
-      />
+      <PageHeader title="Executions" description="Recent runs across all workflows." />
 
       <ExecutionFilters
         query={query}
@@ -93,10 +90,11 @@ export function ExecutionsListPage() {
         items={data ?? []}
         totalCount={data?.length ?? 0}
         filteredCount={filtered.length}
+        freshness={freshness}
         searchInputRef={searchInputRef}
       />
 
-      {isError ? (
+      {isError && !data ? (
         <ErrorState title="Can't reach the backend" message={errorMessage(error)}>
           <p className="mt-3 text-xs text-cmd-fg-dim">
             Check the API on <span className="text-cmd-fg">:8080</span>. Retrying every 5s.

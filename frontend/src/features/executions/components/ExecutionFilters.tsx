@@ -2,10 +2,12 @@ import type { RefObject } from 'react';
 
 import { FilterInput } from '@/shared/filter/FilterInput';
 import { type FilterSchema, setSingleValue, valuesForKey } from '@/shared/filter/filterQuery';
+import type { Freshness } from '@/shared/hooks/useRefreshingQuery';
 import { ChipGroup, type ChipOption } from '@/shared/ui/ChipGroup';
 import { ResultCount, Toolbar, ToolbarDivider } from '@/shared/ui/Toolbar';
 
 import type { ExecutionState, ExecutionSummary } from '../types';
+import { FreshnessIndicator } from './FreshnessIndicator';
 
 type StateChip = 'ALL' | ExecutionState;
 
@@ -25,6 +27,7 @@ interface ExecutionFiltersProps {
   items: ExecutionSummary[];
   totalCount: number;
   filteredCount: number;
+  freshness: Freshness | undefined;
   searchInputRef: RefObject<HTMLInputElement>;
 }
 
@@ -36,6 +39,7 @@ export function ExecutionFilters({
   items,
   totalCount,
   filteredCount,
+  freshness,
   searchInputRef,
 }: ExecutionFiltersProps) {
   const states = valuesForKey(query, 'state');
@@ -61,7 +65,10 @@ export function ExecutionFilters({
         ariaLabel="Filter executions"
         placeholder="Filter - try state:running or workflow:greet"
       />
-      <ResultCount total={totalCount} shown={filteredCount} noun="execution" />
+      <div className="ml-auto flex items-center gap-3">
+        <ResultCount total={totalCount} shown={filteredCount} noun="execution" />
+        {freshness && <FreshnessIndicator freshness={freshness} />}
+      </div>
     </Toolbar>
   );
 }
