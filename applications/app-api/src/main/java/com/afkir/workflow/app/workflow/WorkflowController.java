@@ -1,6 +1,8 @@
 package com.afkir.workflow.app.workflow;
 
 import com.afkir.workflow.app.workflow.dto.*;
+import com.afkir.workflow.domain.task.TaskId;
+import com.afkir.workflow.domain.workflow.WorkflowDefinition;
 import com.afkir.workflow.domain.workflow.WorkflowId;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -74,8 +76,23 @@ public class WorkflowController {
                 wr.workflow().enabled(),
                 wr.revision().revision(),
                 wr.revision().sourceYaml(),
+                toTaskResponses(wr.revision().definition()),
                 wr.workflow().createdAt(),
                 wr.workflow().updatedAt()
         );
+    }
+
+    private static List<WorkflowTaskResponse> toTaskResponses(WorkflowDefinition definition) {
+        var dependencies = definition.dependencies();
+        return definition.tasks().stream()
+                .map(task -> {
+                    var resolved = dependencies.get(task.id());
+                    return new WorkflowTaskResponse(
+                            task.id().value(),
+                            task.type(),
+                            resolved.dependsOn().stream().map(TaskId::value).toList(),
+                            resolved.declared());
+                })
+                .toList();
     }
 }

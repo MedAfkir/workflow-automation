@@ -1,0 +1,75 @@
+# Workflow definitions with the verdict the backend gives at publish, run against the Workflow
+# API and against the editor's draft (docs/adr/0001-backend-judges-workflow-definitions.md).
+#
+# Each case has a name, a verdict (valid or invalid) and a Workflow with its own namespace and
+# key. A valid case lists each Task's resolved Dependencies, in declared order. An invalid case
+# breaks exactly one rule.
+
+cases:
+  - name: the README example
+    verdict: valid
+    workflow:
+      namespace: cases
+      key: readme-example
+      inputs:
+        name: { type: string, default: World }
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello {{ inputs.name }}!"
+        - id: fetch
+          type: io.workflowplatform.builtin.Http
+          dependsOn: []
+          config:
+            url: "https://example.com/users"
+        - id: each
+          type: io.workflowplatform.builtin.ForEach
+          dependsOn: [hello, fetch]
+          config:
+            values: ["alpha", "beta", "gamma"]
+            tasks:
+              - id: log_item
+                type: io.workflowplatform.builtin.Log
+                config:
+                  message: "item {{ index }} = {{ value }}"
+    dependencies:
+      hello: []
+      fetch: []
+      each: [hello, fetch]
+
+  - name: a single Task
+    verdict: valid
+    workflow:
+      namespace: cases
+      key: single-task
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
+    dependencies:
+      hello: []
+
+  - name: Tasks that declare no Dependencies follow the Task declared before them
+    verdict: valid
+    workflow:
+      namespace: cases
+      key: implicit-dependencies
+      tasks:
+        - id: extract
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "extract"
+        - id: transform
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "transform"
+        - id: load
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "load"
+    dependencies:
+      extract: []
+      transform: [extract]
+      load: [transform]
