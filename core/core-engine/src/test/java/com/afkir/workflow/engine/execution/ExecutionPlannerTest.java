@@ -116,10 +116,24 @@ class ExecutionPlannerTest {
     }
 
     @Test
-    void shouldRunOnlyTheIndependentBranchAndFailWhenATaskFailsUnderContinue() {
+    void shouldSkipEveryTaskDownstreamOfAFailureUnderFailFast() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                task("broken"),
+                task("after_broken"),
+                task("after_after_broken")));
+
+        planner.record(planner.start(stepFor(planner, "broken")), failed("BOOM", "it broke"));
+
+        assertThat(taskRuns.onlyRun("after_broken").state()).isEqualTo(TaskRunState.SKIPPED);
+        assertThat(taskRuns.onlyRun("after_after_broken").state()).isEqualTo(TaskRunState.SKIPPED);
+    }
+
+    @Test
+    void shouldSkipEveryTaskDownstreamOfAFailureWhileTheIndependentBranchFinishesUnderContinue() {
         var planner = open(revision(ErrorHandling.CONTINUE, null,
                 dependingOn(task("broken")),
                 task("after_broken"),
+                task("after_after_broken"),
                 dependingOn(task("other")),
                 task("after_other")));
         var broken = planner.start(stepFor(planner, "broken"));
@@ -132,7 +146,12 @@ class ExecutionPlannerTest {
 
         assertThat(planner.ready()).isEmpty();
         assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
-        assertThat(taskRuns.byTaskId("after_broken")).isEmpty();
+        assertThat(List.of(taskRuns.onlyRun("after_broken"), taskRuns.onlyRun("after_after_broken")))
+                .allSatisfy(skipped -> {
+                    assertThat(skipped.state()).isEqualTo(TaskRunState.SKIPPED);
+                    assertThat(skipped.attempts()).isEmpty();
+                });
+        assertThat(taskRuns.onlyRun("after_other").state()).isEqualTo(TaskRunState.SUCCESS);
     }
 
     @Test
@@ -148,6 +167,29 @@ class ExecutionPlannerTest {
         planner.record(other, succeeded(Map.of()));
 
         assertThat(taskIds(planner.ready())).containsExactly("after_other");
+    }
+
+    @Test
+    void shouldStartTheDependentsOfAFailedTaskThatAllowsFailure() {
+        var planner = open(revision(allowingFailure(task("optional")), task("after_optional")));
+
+        planner.record(planner.start(stepFor(planner, "optional")), failed("BOOM", "it broke"));
+
+        assertThat(taskRuns.onlyRun("optional").state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(taskIds(planner.ready())).containsExactly("after_optional");
+    }
+
+    @Test
+    void shouldSucceedWhenOnlyATaskThatAllowsFailureFailed() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                allowingFailure(task("optional")),
+                task("after_optional")));
+        planner.record(planner.start(stepFor(planner, "optional")), failed("BOOM", "it broke"));
+
+        planner.record(planner.start(stepFor(planner, "after_optional")), succeeded(Map.of("n", 1)));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Succeeded(Map.of("after_optional", Map.of("n", 1))));
     }
 
     @Test
@@ -266,6 +308,21 @@ class ExecutionPlannerTest {
 
         assertThat(planner.ready()).isEmpty();
         assertThat(planner.verdict()).isEqualTo(new Verdict.Suspended(NOON.plusSeconds(60)));
+    }
+
+    @Test
+    void shouldSuspendWhileAPlannedAttemptIsNotDueWhenAnotherTaskFailedUnderContinue() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null,
+                retrying(dependingOn(task("flaky")), 2),
+                dependingOn(task("broken"))));
+        var flaky = planner.start(stepFor(planner, "flaky"));
+        var broken = planner.start(stepFor(planner, "broken"));
+
+        planner.record(flaky, retryableFailure("FLAKY", "timed out"));
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(planner.ready()).isEmpty();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Suspended(NOON.plusMillis(50)));
     }
 
     @Test
@@ -465,6 +522,21 @@ class ExecutionPlannerTest {
     }
 
     @Test
+    void shouldSkipTheTasksDownstreamOfAPlannedAttemptCancelledWhenFailFastTrips() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                retrying(dependingOn(task("flaky")), 2),
+                task("after_flaky"),
+                dependingOn(task("broken"))));
+        var flaky = planner.start(stepFor(planner, "flaky"));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(flaky, retryableFailure("FLAKY", "timed out"));
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(taskRuns.onlyRun("after_flaky").state()).isEqualTo(TaskRunState.SKIPPED);
+    }
+
+    @Test
     void shouldEndATaskRunForGoodWhenItsAttemptFailsAfterFailFastTripped() {
         var planner = open(revision(ErrorHandling.FAIL_FAST, null,
                 retrying(dependingOn(task("flaky")), 2),
@@ -549,6 +621,25 @@ class ExecutionPlannerTest {
         assertThat(planner.ready()).isEmpty();
         assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("One or more tasks failed"));
         assertThat(taskRuns.onlyRun("broken")).isEqualTo(broken);
+    }
+
+    @Test
+    void shouldSkipOnlyTheDownstreamTasksWithoutATaskRunWhenTheExecutionResumes() {
+        var revision = revision(ErrorHandling.CONTINUE, null,
+                dependingOn(task("broken")),
+                task("after_broken"),
+                task("after_after_broken"),
+                dependingOn(task("other")));
+        var execution = execution(revision);
+        var broken = taskRuns.save(startedRun(execution, "broken", 1).failed("BOOM", "it broke"));
+        var afterBroken = taskRuns.save(skippedRun(execution, "after_broken", 2));
+
+        var planner = open(revision, execution, List.of(broken, afterBroken));
+
+        assertThat(taskRuns.onlyRun("after_broken")).isEqualTo(afterBroken);
+        assertThat(taskRuns.onlyRun("after_after_broken").state()).isEqualTo(TaskRunState.SKIPPED);
+        assertThat(taskRuns.onlyRun("after_after_broken").sequence()).isEqualTo(3);
+        assertThat(taskIds(planner.ready())).containsExactly("other");
     }
 
     @Test
@@ -689,10 +780,7 @@ class ExecutionPlannerTest {
     }
 
     private static TaskRun skippedRun(Execution execution, String taskId, int sequence) {
-        var created = TaskRun.create(execution.id(), new TaskId(taskId), NOOP, sequence, Map.of());
-        return new TaskRun(created.id(), created.executionId(), created.taskId(), created.taskType(),
-                null, null, sequence, TaskRunState.SKIPPED, Map.of(), Map.of(), null, null,
-                null, null, created.createdAt(), List.of());
+        return TaskRun.create(execution.id(), new TaskId(taskId), NOOP, sequence, Map.of()).skipped();
     }
 
     private ExecutionPlanner open(WorkflowRevision revision) {

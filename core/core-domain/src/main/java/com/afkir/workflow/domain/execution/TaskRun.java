@@ -165,6 +165,16 @@ public record TaskRun(
                 kept).failed("CANCELLED", errorMessage);
     }
 
+    /** Marks a Task run that never started as SKIPPED: it will not run. */
+    public TaskRun skipped() {
+        return new TaskRun(id, executionId, taskId, taskType,
+                parentTaskRunId, iteration,
+                sequence, TaskRunState.SKIPPED,
+                inputs, outputs, errorMessage, errorCode,
+                startedAt, endedAt, createdAt,
+                attempts);
+    }
+
     /** The Task run waits until a wake time; its running Attempt ended with {@code outs}. */
     public TaskRun waiting(Map<String, Object> outs) {
         return new TaskRun(id, executionId, taskId, taskType,
