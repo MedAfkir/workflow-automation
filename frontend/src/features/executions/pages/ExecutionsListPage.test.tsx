@@ -1,6 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 import { anExecution, listedExecutionIds } from '@/features/executions/testing';
 import { fakeApi } from '@/test/fakeApi';
@@ -107,6 +107,33 @@ test('shouldApplyAStatusButtonAtOnceKeepingTheRestOfTheField', async () => {
 
   expect(field).toHaveProperty('value', 'workflow:gre state:FAILED');
   expect(listedExecutionIds()).toEqual(['exec-greet']);
+});
+
+test('shouldCountTheFailedExecutionsOnScreenInTheTabTitle', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => [
+    anExecution({ id: 'exec-4', state: 'FAILED' }),
+    anExecution({ id: 'exec-3', state: 'KILLED' }),
+    anExecution({ id: 'exec-2', state: 'SUCCESS' }),
+    anExecution({ id: 'exec-1', state: 'FAILED' }),
+  ]);
+
+  renderApp('/executions');
+
+  await waitFor(() => expect(document.title).toBe('Executions (2 failed) \u00b7 wf'));
+});
+
+test('shouldUpdateTheTabTitleWhenARefreshChangesTheFailedCount', async () => {
+  vi.useFakeTimers();
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => [anExecution({ id: 'exec-1', state: 'FAILED' })]);
+  renderApp('/executions');
+  await waitFor(() => expect(document.title).toBe('Executions (1 failed) \u00b7 wf'));
+
+  api.get('/api/v1/executions', () => [anExecution({ id: 'exec-1', state: 'SUCCESS' })]);
+  await vi.advanceTimersByTimeAsync(5_000);
+
+  await waitFor(() => expect(document.title).toBe('Executions \u00b7 wf'));
 });
 
 test('shouldNameTheTaskThatCausedAFailureAndItsAttemptOutOfTheMaximumUnderItsStatus', async () => {

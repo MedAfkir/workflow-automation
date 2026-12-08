@@ -48,6 +48,7 @@ Javadoc states the **contract**: what a caller must know that the signature does
 
 - Records for data carriers; sealed interfaces with pattern-matching `switch` for closed sets of outcomes (see `StepResult`); enums for fixed states.
 - A schema change is a new Flyway file `V<n>__<what>.sql` in `infrastructure/infra-persistence/src/main/resources/db/migration/`. An applied migration is immutable: fix forward with the next version.
+- A change to a rule in `TaskId`, `NamespaceKey` or `WorkflowDefinition` adds a case to `testdata/workflow-definition/cases.yaml`. Both the Workflow API and the editor run every case. When they disagree, the backend is right: fix the case, then the editor.
 
 ## What to run after a change
 

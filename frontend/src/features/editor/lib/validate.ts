@@ -1,5 +1,6 @@
 import type { DraftSnapshot, DraftTask } from '../types';
 import { pluginSchema } from './catalog';
+import { dependenciesOf } from './dependencies';
 import { branchesFor } from './flowables';
 
 export interface Issue {
@@ -9,8 +10,12 @@ export interface Issue {
   field?: string;
 }
 
-const KEY_RE = /^[a-z][a-z0-9-]*$/;
-const ID_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
+const TASK_ID_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const TASK_ID_RULE =
+  'must start with a lowercase letter and use only lowercase letters, digits and _, 64 characters at most';
+const NAMESPACE_KEY_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+const NAMESPACE_KEY_RULE =
+  'must start with a lowercase letter or a digit and use only lowercase letters, digits, _, . and -, 64 characters at most';
 
 function isBlank(v: unknown): boolean {
   if (v === undefined || v === null) return true;
@@ -35,26 +40,31 @@ export function missingRequired(task: DraftTask): string[] {
   return missing;
 }
 
-function findCycle(tasks: DraftTask[]): boolean {
+function findCycle(tasks: readonly DraftTask[]): string[] | null {
   const ids = new Set(tasks.map((t) => t.id));
-  const adj = new Map<string, string[]>();
-  for (const t of tasks) {
-    adj.set(
-      t.id,
-      (t.dependsOn ?? []).filter((d) => ids.has(d)),
-    );
-  }
-  const state = new Map<string, 0 | 1 | 2>();
-  const visit = (id: string): boolean => {
-    if (state.get(id) === 1) return true;
-    if (state.get(id) === 2) return false;
-    state.set(id, 1);
-    for (const dep of adj.get(id) ?? []) if (visit(dep)) return true;
-    state.set(id, 2);
-    return false;
+  const dependencies = new Map(
+    tasks.map((t) => [t.id, dependenciesOf(t, tasks).filter((d) => d !== t.id && ids.has(d))]),
+  );
+  const state = new Map<string, 'visiting' | 'done'>();
+  const path: string[] = [];
+  const visit = (id: string): string[] | null => {
+    if (state.get(id) === 'done') return null;
+    if (state.get(id) === 'visiting') return [...path.slice(path.indexOf(id)), id];
+    state.set(id, 'visiting');
+    path.push(id);
+    for (const dep of dependencies.get(id) ?? []) {
+      const cycle = visit(dep);
+      if (cycle) return cycle;
+    }
+    path.pop();
+    state.set(id, 'done');
+    return null;
   };
-  for (const t of tasks) if (visit(t.id)) return true;
-  return false;
+  for (const t of tasks) {
+    const cycle = visit(t.id);
+    if (cycle) return cycle.reverse();
+  }
+  return null;
 }
 
 export function validate(draft: DraftSnapshot): Issue[] {
@@ -65,6 +75,12 @@ export function validate(draft: DraftSnapshot): Issue[] {
       message: 'Add a namespace.',
       field: 'namespace',
     });
+  } else if (!NAMESPACE_KEY_RE.test(draft.namespace)) {
+    issues.push({
+      level: 'error',
+      field: 'namespace',
+      message: `Namespace "${draft.namespace}" ${NAMESPACE_KEY_RULE}.`,
+    });
   }
   if (isBlank(draft.key)) {
     issues.push({
@@ -72,11 +88,11 @@ export function validate(draft: DraftSnapshot): Issue[] {
       message: 'Add a key.',
       field: 'key',
     });
-  } else if (!KEY_RE.test(draft.key)) {
+  } else if (!NAMESPACE_KEY_RE.test(draft.key)) {
     issues.push({
       level: 'error',
       field: 'key',
-      message: 'Key needs to be lowercase letters, digits, or hyphens. Example: sync-customers',
+      message: `Key "${draft.key}" ${NAMESPACE_KEY_RULE}.`,
     });
   }
   if (draft.tasks.length === 0) {
@@ -101,12 +117,12 @@ export function validate(draft: DraftSnapshot): Issue[] {
         field: 'id',
         message: 'Give this task an id.',
       });
-    } else if (!ID_RE.test(t.id)) {
+    } else if (!TASK_ID_RE.test(t.id)) {
       issues.push({
         level: 'error',
         taskId: t.id,
         field: 'id',
-        message: `Task id "${t.id}" needs to start with a letter and use letters, digits, _ or -.`,
+        message: `Task id "${t.id}" ${TASK_ID_RULE}.`,
       });
     }
     if (dupes.has(t.id)) {
@@ -147,11 +163,17 @@ export function validate(draft: DraftSnapshot): Issue[] {
       const childIds = new Set<string>();
       for (const child of kids) {
         const label = child.id || 'a task';
-        if (isBlank(child.id) || !ID_RE.test(child.id)) {
+        if (isBlank(child.id)) {
           issues.push({
             level: 'error',
             taskId: t.id,
-            message: `A task in "${t.id}" -> ${branch} needs a valid id.`,
+            message: `A task in "${t.id}" -> ${branch} needs an id.`,
+          });
+        } else if (!TASK_ID_RE.test(child.id)) {
+          issues.push({
+            level: 'error',
+            taskId: t.id,
+            message: `Task id "${child.id}" in "${t.id}" -> ${branch} ${TASK_ID_RULE}.`,
           });
         } else if (childIds.has(child.id)) {
           issues.push({
@@ -171,10 +193,11 @@ export function validate(draft: DraftSnapshot): Issue[] {
       }
     }
   }
-  if (findCycle(draft.tasks)) {
+  const cycle = findCycle(draft.tasks);
+  if (cycle) {
     issues.push({
       level: 'error',
-      message: 'Tasks form a dependency cycle. Break the loop to continue.',
+      message: `Tasks ${cycle.join(' -> ')} form a cycle. A Task with no dependsOn waits for the Task declared before it.`,
     });
   }
   return issues;

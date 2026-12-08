@@ -1,6 +1,6 @@
 import { screen } from '@testing-library/react';
 
-import type { ExecutionSummaryWire } from './api';
+import type { ExecutionDetailWire, ExecutionSummaryWire } from './api';
 
 const EXECUTION_PAGE = /^\/executions\/([^/]+)$/;
 
@@ -20,6 +20,20 @@ export function anExecution(overrides: Partial<ExecutionSummaryWire> = {}): Exec
     createdAt: '2026-12-08T12:00:00Z',
     failureCause: null,
     ...overrides,
+  };
+}
+
+export function anExecutionDetail(
+  overrides: Partial<ExecutionSummaryWire> = {},
+): ExecutionDetailWire {
+  return {
+    execution: {
+      ...anExecution(overrides),
+      workflowRevisionId: 'rev-greet-1',
+      inputs: {},
+      outputs: null,
+    },
+    taskRuns: [],
   };
 }
 
