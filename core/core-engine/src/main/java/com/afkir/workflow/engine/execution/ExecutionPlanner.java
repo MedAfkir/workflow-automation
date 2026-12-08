@@ -42,20 +42,20 @@ import java.util.stream.Stream;
  * allows failure: one that counts saves every Task downstream of it, transitively, as SKIPPED,
  * while one that does not count lets its dependents run and does not fail the Execution. Under
  * FAIL_FAST, the first failure that counts trips it: nothing new starts, every Task not started
- * yet is saved as SKIPPED, and every Task run still in flight that then fails is saved as a
- * Cancelled task run.
+ * yet is saved as SKIPPED, and every Waiting Task run, and every Task run still in flight that
+ * then fails, Waits or spawns children, is saved as a Cancelled task run.
  *
  * <p>A Flowable task that spawns children has one PENDING Child task run saved per child,
  * and its own Task run stays RUNNING until they have all settled. The children of an
  * Iteration, or of a branch, run in declared order, each once the one before it succeeded; a
- * failed one skips the rest of them, while the other Iterations follow the error handling: a
- * child's failure propagates to its parent, so it trips FAIL_FAST as soon as it ends if its
- * parent's failure would. At most the ForEach's concurrency of Iterations run at a time. Once
- * its children have settled, the parent ends with their outputs: SUCCESS, FAILED with the error
- * of its first child that failed on its own rather than cancelled by FAIL_FAST, or otherwise as
- * a Cancelled task run.
- * FAIL_FAST also skips every PENDING child. A child that Waits fails with code
- * {@code WAIT_IN_PARALLEL_CHILD}.
+ * Waiting one holds back the rest of them until its wake time, and a failed one skips them,
+ * while the other Iterations follow the error handling: a child's failure propagates to its
+ * parent, so it trips FAIL_FAST as soon as it ends if its parent's failure would. At most the
+ * ForEach's concurrency of Iterations run at a time, counting only those with a child RUNNING,
+ * so an Iteration whose child is Waiting is not in flight. Once its children have settled, the
+ * parent ends with their outputs: SUCCESS, FAILED with the error of its first child that failed
+ * on its own rather than cancelled by FAIL_FAST, or otherwise as a Cancelled task run.
+ * FAIL_FAST also skips every PENDING child.
  *
  * <p>It reads the time from the given {@link InstantSource} only.
  *
@@ -69,8 +69,6 @@ public final class ExecutionPlanner {
 
     private static final String WORKER_LOST = "WORKER_LOST";
     private static final String WORKER_LOST_MESSAGE = "Task run was running on a worker that stopped";
-    private static final String WAIT_IN_PARALLEL_CHILD = "WAIT_IN_PARALLEL_CHILD";
-    private static final String WAIT_IN_PARALLEL_CHILD_MESSAGE = "A Child task run cannot Wait yet";
 
     private enum State { PENDING, RUNNING, SUCCEEDED, FAILED, SKIPPED, WAITING }
 
@@ -95,7 +93,7 @@ public final class ExecutionPlanner {
     private final Map<TaskId, List<TaskId>> dependencies = new HashMap<>();
     private final Map<TaskId, State> states = new HashMap<>();
     private final Map<String, Object> outputs = new LinkedHashMap<>();
-    private final Map<TaskId, WaitingTaskRun> waiting = new LinkedHashMap<>();
+    private final Map<UUID, WaitingTaskRun> waiting = new LinkedHashMap<>();
     private final Map<TaskId, PlannedAttempt> plannedAttempts = new LinkedHashMap<>();
     private final Map<UUID, Parent> parents = new LinkedHashMap<>();
     private final Map<UUID, TaskRun> children = new HashMap<>();
@@ -115,7 +113,8 @@ public final class ExecutionPlanner {
      * {@link #record}, except that a Task downstream of it that already has a Task run keeps it.
      * A Waiting one keeps holding back its dependents until the wake time in its outputs
      * ({@code until}), and {@link #ready()} saves it as SUCCESS once that time has been reached;
-     * without {@code until} it is due at once. A RUNNING one whose next Attempt is planned starts
+     * without {@code until} it is due at once. A Waiting Child task run holds back the rest of
+     * its Iteration or branch the same way. A RUNNING one whose next Attempt is planned starts
      * that Attempt once its earliest start time is reached. A RUNNING one that has Child task
      * runs, itself a root or a child, stays RUNNING until they have all settled, as after it
      * started them: its PENDING ones start as {@link #ready()} offers them, at most its
@@ -176,7 +175,8 @@ public final class ExecutionPlanner {
             switch (row.state()) {
                 case FAILED -> failed.add(row);
                 case RUNNING -> takeUpRunning(row, childRunsByParent, leftRunning);
-                case PENDING, SUCCESS, SKIPPED, WAITING -> { }
+                case WAITING -> holdBack(row, wakeTimeOf(row));
+                case PENDING, SUCCESS, SKIPPED -> { }
             }
         }
         // Settled once every planned Attempt is known, so that tripping FAIL_FAST cancels them
@@ -204,7 +204,8 @@ public final class ExecutionPlanner {
      * after it.
      *
      * <p>Not a pure read: it first saves as SUCCESS, with the same outputs, every Waiting Task
-     * run whose wake time has been reached, so that its dependents may start.
+     * run whose wake time has been reached, so that what it held back may start. Waking a
+     * Child task run may end its parent.
      */
     public List<ScheduledStep> ready() {
         wakeDueTaskRuns();
@@ -222,34 +223,29 @@ public final class ExecutionPlanner {
     }
 
     // In each Iteration, the first child not settled yet starts once the one before it
-    // succeeded. An Iteration is in flight from when its first child starts until its children
-    // have all settled, and one not started yet starts only while fewer than its parent's
-    // concurrency are in flight.
+    // succeeded, while fewer than its parent's concurrency of Iterations are in flight: those
+    // with a child RUNNING. A Waiting child holds back the rest of its Iteration without keeping
+    // it in flight, so once it wakes, its Iteration continues as soon as fewer than its parent's
+    // concurrency are in flight, ahead of the Iterations after it.
     private Stream<ScheduledStep> readyChildren() {
         var ready = new ArrayList<ScheduledStep>();
         for (var parent : parents.values()) {
-            var inFlight = parent.iterations().stream().filter(this::isInFlight).count();
-            for (var iteration : parent.iterations()) {
-                var next = iteration.stream().map(children::get)
-                        .filter(child -> !child.state().isTerminal())
-                        .findFirst();
-                if (next.isEmpty() || next.get().state() != TaskRunState.PENDING) {
-                    continue;
-                }
-                if (isInFlight(iteration)) {
-                    ready.add(ScheduledStep.forChildTaskRun(next.get()));
-                } else if (inFlight < parent.concurrency()) {
-                    ready.add(ScheduledStep.forChildTaskRun(next.get()));
+            var nextOfEachIteration = parent.iterations().stream()
+                    .flatMap(iteration -> iteration.stream().map(children::get)
+                            .filter(child -> !child.state().isTerminal())
+                            .limit(1))
+                    .toList();
+            var inFlight = nextOfEachIteration.stream()
+                    .filter(child -> child.state() == TaskRunState.RUNNING)
+                    .count();
+            for (var child : nextOfEachIteration) {
+                if (child.state() == TaskRunState.PENDING && inFlight < parent.concurrency()) {
+                    ready.add(ScheduledStep.forChildTaskRun(child));
                     inFlight++;
                 }
             }
         }
         return ready.stream();
-    }
-
-    private boolean isInFlight(List<UUID> iteration) {
-        return children.get(iteration.getFirst()).state() != TaskRunState.PENDING
-                && !iteration.stream().map(children::get).allMatch(child -> child.state().isTerminal());
     }
 
     /**
@@ -288,11 +284,12 @@ public final class ExecutionPlanner {
      * under the Task's retry policy plans the next Attempt, held back until its earliest start
      * time. Any other failure ends the Task run; if its Task does not allow failure, it saves
      * every Task downstream of it as SKIPPED and trips FAIL_FAST under that error handling,
-     * which cancels every planned Attempt and saves every Task not started yet as SKIPPED. A
-     * failed Child task run skips the rest of its Iteration and trips FAIL_FAST if its parent's
-     * failure would. A Wait holds back the Tasks that depend on it until its wake time. Children
-     * a Flowable task spawns are saved as PENDING Child task runs, unless FAIL_FAST tripped,
-     * which cancels the Flowable task's Task run instead.
+     * which cancels every planned Attempt and every Waiting Task run and saves every Task not
+     * started yet as SKIPPED. A failed Child task run skips the rest of its Iteration and trips
+     * FAIL_FAST if its parent's failure would. A Wait holds back until its wake time the Tasks
+     * that depend on it, or, for a Child task run, the rest of its Iteration or branch. Children
+     * a Flowable task spawns are saved as PENDING Child task runs. Once FAIL_FAST tripped, a
+     * Task run that Waits or spawns children is cancelled instead.
      */
     public void record(StartedTaskRun started, Outcome outcome) {
         var task = started.task();
@@ -303,11 +300,9 @@ public final class ExecutionPlanner {
             case Outcome.Failed failed when started.retries(failed) ->
                     planNextAttempt(task, running.withInputs(failed.resolvedInputs())
                             .attemptFailed(failed.code(), failed.message()));
-            case Outcome.Spawned _ when failFastReason != null -> taskRunEnded(task, saveCancelled(running));
+            case Outcome.Spawned _, Outcome.WaitUntil _ when failFastReason != null ->
+                    taskRunEnded(task, saveCancelled(running));
             case Outcome.Spawned spawned -> spawn(started, spawned);
-            // A child cannot Wait yet, so its Wait is recorded as a failure like any other.
-            case Outcome.WaitUntil _ when !running.isRoot() -> record(started,
-                    new Outcome.Failed(WAIT_IN_PARALLEL_CHILD, WAIT_IN_PARALLEL_CHILD_MESSAGE, Map.of(), false));
             case Outcome.WaitUntil wait -> holdBack(taskRuns.save(outcome.endedOn(running)), wait.until());
             case Outcome.Succeeded _, Outcome.Failed _, Outcome.Crashed _ ->
                     taskRunEnded(task, taskRuns.save(outcome.endedOn(running)));
@@ -492,6 +487,7 @@ public final class ExecutionPlanner {
         }
         failFastReason = rootTaskFailureMessage(failed, failed.errorMessage());
         cancelPlannedAttempts();
+        cancelWaitingTaskRuns();
         skipNotStarted(taskId -> true);
         skipPendingChildren();
     }
@@ -575,6 +571,16 @@ public final class ExecutionPlanner {
         plannedAttempts.clear();
     }
 
+    private void cancelWaitingTaskRuns() {
+        for (var wait : waiting.values()) {
+            var taskRun = wait.taskRun();
+            log.info("Task {} Waiting until {} cancelled: {}",
+                    taskRun.taskId().value(), wait.until(), failFastReason);
+            taskRunEnded(taskOf(taskRun), saveCancelled(taskRun));
+        }
+        waiting.clear();
+    }
+
     private TaskRun saveCancelled(TaskRun taskRun) {
         return taskRuns.save(taskRun.cancelled("Cancelled: " + failFastReason));
     }
@@ -591,10 +597,7 @@ public final class ExecutionPlanner {
                 .min(Comparator.naturalOrder());
     }
 
-    /**
-     * Whether FAIL_FAST has tripped. It can trip on an outcome that does not trip it by itself:
-     * a Child task run's Wait, which is recorded as a failure.
-     */
+    /** Whether FAIL_FAST has tripped: nothing new starts after it. */
     public boolean failFastTripped() {
         return failFastReason != null;
     }
@@ -625,8 +628,9 @@ public final class ExecutionPlanner {
                 .filter(wait -> !wait.until().isAfter(now))
                 .toList();
         for (var wait : due) {
-            waiting.remove(wait.taskRun().taskId());
-            succeed(taskRuns.save(wait.taskRun().succeeded(wait.taskRun().outputs())));
+            var taskRun = wait.taskRun();
+            waiting.remove(taskRun.id());
+            taskRunEnded(taskOf(taskRun), taskRuns.save(taskRun.succeeded(taskRun.outputs())));
         }
     }
 
@@ -636,8 +640,12 @@ public final class ExecutionPlanner {
     }
 
     private void holdBack(TaskRun taskRun, Instant until) {
-        states.put(taskRun.taskId(), State.WAITING);
-        waiting.put(taskRun.taskId(), new WaitingTaskRun(taskRun, until));
+        if (taskRun.isRoot()) {
+            states.put(taskRun.taskId(), State.WAITING);
+        } else {
+            children.put(taskRun.id(), taskRun);
+        }
+        waiting.put(taskRun.id(), new WaitingTaskRun(taskRun, until));
     }
 
     // A Waiting Task run saved by Wait 1.0.0 has no until; its Execution was suspended until

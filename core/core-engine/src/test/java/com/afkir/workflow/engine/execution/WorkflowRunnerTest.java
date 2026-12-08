@@ -222,19 +222,6 @@ class WorkflowRunnerTest {
     }
 
     @Test
-    void shouldCancelTheTaskRunsInFlightWhenAChildTaskRunWaitsUnderFailFast() {
-        var revision = revision(ErrorHandling.FAIL_FAST, null,
-                dependingOn(task("blocking", BLOCKING, Map.of())),
-                dependingOn(forEach("loop", List.of("a"), Map.of(
-                        "id", "pause", "type", WAIT, "config", Map.of("duration", "PT1M")))));
-
-        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision));
-
-        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
-        assertThat(taskRuns.onlyRun("blocking").errorCode()).isEqualTo("CANCELLED");
-    }
-
-    @Test
     void shouldFailTheTaskRunOfAPluginThatThrowsAndStillReachAVerdict() {
         var revision = revision(ErrorHandling.CONTINUE, null,
                 dependingOn(task("crashing", "test.ThrowingPlugin", Map.of())),
@@ -260,6 +247,22 @@ class WorkflowRunnerTest {
         assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
         assertThat(taskRuns.onlyRun("wait").state()).isEqualTo(TaskRunState.SUCCESS);
         assertThat(taskRuns.onlyRun("after_wait").startedAt())
+                .isBefore(taskRuns.onlyRun("unrelated").endedAt());
+    }
+
+    @Test
+    void shouldContinueTheIterationOfAChildTaskRunWhoseWakeTimePassesWhileAnotherTaskRuns() {
+        var loop = task("loop", FOR_EACH, Map.of(
+                "values", List.of("a"),
+                "tasks", List.of(
+                        Map.of("id", "pause", "type", WAIT, "config", Map.of("duration", "PT0.2S")),
+                        Map.of("id", "after_pause", "type", SLOW, "config", Map.of("durationMs", 10)))));
+
+        var execution = run(revision(dependingOn(sleeping("unrelated", 1_500)), dependingOn(loop)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        assertThat(childRun("pause", 0).state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(childRun("after_pause", 0).startedAt())
                 .isBefore(taskRuns.onlyRun("unrelated").endedAt());
     }
 
