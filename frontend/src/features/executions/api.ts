@@ -3,7 +3,7 @@ import { DEMO_MODE } from '@/shared/lib/env';
 
 import type { Execution, ExecutionState, ExecutionSummary, TaskRun, TriggerType } from './types';
 
-interface ExecutionSummaryWire {
+export interface ExecutionSummaryWire {
   id: string;
   workflowId: string;
   workflowKey: string;
@@ -123,7 +123,9 @@ export async function fetchExecutions(
 ): Promise<ExecutionSummary[]> {
   if (DEMO_MODE) {
     const { mockExecutions } = await import('@/mocks/executions');
-    const matching = mockExecutions.filter((e) => !q.state || e.state === q.state);
+    const matching = mockExecutions
+      .filter((e) => !q.state || e.state === q.state)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return q.limit ? matching.slice(0, q.limit) : matching;
   }
   const params = new URLSearchParams();
