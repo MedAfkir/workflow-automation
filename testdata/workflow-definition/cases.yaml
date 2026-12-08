@@ -73,3 +73,238 @@ cases:
       extract: []
       transform: [extract]
       load: [transform]
+
+  - name: a cycle through an Implicit dependency
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: implicit-cycle
+      tasks:
+        - id: a
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "a"
+        - id: b
+          type: io.workflowplatform.builtin.Log
+          dependsOn: [c]
+          config:
+            message: "b"
+        - id: c
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "c"
+
+  - name: a declared cycle
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: declared-cycle
+      tasks:
+        - id: a
+          type: io.workflowplatform.builtin.Log
+          dependsOn: [b]
+          config:
+            message: "a"
+        - id: b
+          type: io.workflowplatform.builtin.Log
+          dependsOn: [a]
+          config:
+            message: "b"
+
+  - name: a Task depending on itself
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: self-dependency
+      tasks:
+        - id: a
+          type: io.workflowplatform.builtin.Log
+          dependsOn: [a]
+          config:
+            message: "a"
+
+  - name: an unknown Dependency
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: unknown-dependency
+      tasks:
+        - id: a
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "a"
+        - id: b
+          type: io.workflowplatform.builtin.Log
+          dependsOn: [missing]
+          config:
+            message: "b"
+
+  - name: a duplicate Task id
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: duplicate-task-id
+      tasks:
+        - id: a
+          type: io.workflowplatform.builtin.Log
+          dependsOn: []
+          config:
+            message: "first a"
+        - id: a
+          type: io.workflowplatform.builtin.Log
+          dependsOn: []
+          config:
+            message: "second a"
+
+  - name: the Task id fetch_users
+    verdict: valid
+    workflow:
+      namespace: cases
+      key: task-id-underscore
+      tasks:
+        - id: fetch_users
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "fetch users"
+    dependencies:
+      fetch_users: []
+
+  - name: a Task id of 64 characters
+    verdict: valid
+    workflow:
+      namespace: cases
+      key: task-id-64-characters
+      tasks:
+        - id: an_id_of_sixty_four_characters_which_is_the_longest_a_task_takes
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "64 characters"
+    dependencies:
+      an_id_of_sixty_four_characters_which_is_the_longest_a_task_takes: []
+
+  - name: the Task id fetch-users
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: task-id-hyphen
+      tasks:
+        - id: fetch-users
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "fetch users"
+
+  - name: the Task id Fetch
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: task-id-uppercase
+      tasks:
+        - id: Fetch
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "fetch users"
+
+  - name: the Task id _fetch
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: task-id-leading-underscore
+      tasks:
+        - id: _fetch
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "fetch users"
+
+  - name: a Task id of 65 characters
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: task-id-65-characters
+      tasks:
+        - id: an_id_of_sixty_five_characters_which_is_one_more_than_tasks_takes
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "65 characters"
+
+  - name: the namespace and key sync_customers
+    verdict: valid
+    workflow:
+      namespace: sync_customers
+      key: sync_customers
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
+    dependencies:
+      hello: []
+
+  - name: the namespace and key sync.customers
+    verdict: valid
+    workflow:
+      namespace: sync.customers
+      key: sync.customers
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
+    dependencies:
+      hello: []
+
+  - name: the namespace and key 1sync
+    verdict: valid
+    workflow:
+      namespace: 1sync
+      key: 1sync
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
+    dependencies:
+      hello: []
+
+  - name: the namespace -sync
+    verdict: invalid
+    workflow:
+      namespace: "-sync"
+      key: namespace-leading-hyphen
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
+
+  - name: the namespace Sync
+    verdict: invalid
+    workflow:
+      namespace: Sync
+      key: namespace-uppercase
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
+
+  - name: the key -sync
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: "-sync"
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
+
+  - name: the key Sync
+    verdict: invalid
+    workflow:
+      namespace: cases
+      key: Sync
+      tasks:
+        - id: hello
+          type: io.workflowplatform.builtin.Log
+          config:
+            message: "Hello"
