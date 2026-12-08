@@ -204,6 +204,37 @@ class WorkflowRunnerTest {
     }
 
     @Test
+    void shouldCancelTheChildTaskRunInFlightInAnotherIterationWhenAChildFailsUnderFailFast() {
+        var loop = task("loop", FOR_EACH, Map.of(
+                "values", List.of("wait", "boom"),
+                "concurrency", 2,
+                "tasks", List.of(Map.of("id", "item", "type", BLOCKING,
+                        "config", Map.of("failOn", "boom", "value", "{{ value }}")))));
+
+        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision(loop)));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(execution.errorMessage())
+                .isEqualTo("Task loop failed: Child item of Iteration 1 failed: Fail requested for value=boom");
+        var cancelled = childRun("item", 0);
+        assertThat(cancelled.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(cancelled.errorCode()).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void shouldCancelTheTaskRunsInFlightWhenAChildTaskRunWaitsUnderFailFast() {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("blocking", BLOCKING, Map.of())),
+                dependingOn(forEach("loop", List.of("a"), Map.of(
+                        "id", "pause", "type", WAIT, "config", Map.of("duration", "PT1M")))));
+
+        var execution = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> run(revision));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(taskRuns.onlyRun("blocking").errorCode()).isEqualTo("CANCELLED");
+    }
+
+    @Test
     void shouldFailTheTaskRunOfAPluginThatThrowsAndStillReachAVerdict() {
         var revision = revision(ErrorHandling.CONTINUE, null,
                 dependingOn(task("crashing", "test.ThrowingPlugin", Map.of())),

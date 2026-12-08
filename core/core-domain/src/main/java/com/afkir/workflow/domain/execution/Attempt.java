@@ -46,6 +46,11 @@ public record Attempt(
                 earliestStartAt, startedAt, endedAt);
     }
 
+    Attempt withOutputs(Map<String, Object> outs) {
+        return new Attempt(number, state, inputs, outs, errorMessage, errorCode,
+                earliestStartAt, startedAt, endedAt);
+    }
+
     Attempt succeeded(Map<String, Object> outs) {
         return new Attempt(number, AttemptState.SUCCESS, inputs, outs, null, null,
                 earliestStartAt, startedAt, Instant.now());

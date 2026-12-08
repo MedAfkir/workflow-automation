@@ -61,8 +61,9 @@ final class TestPlugins {
     }
 
     /**
-     * Blocks until its thread is interrupted. It counts {@link #started()} down once it blocks
-     * and {@link #interrupted()} down when it is interrupted.
+     * Blocks until its thread is interrupted, unless its value is {@code failOn}: then it fails
+     * at once. It counts {@link #started()} down once it blocks and {@link #interrupted()} down
+     * when it is interrupted.
      */
     @Plugin(id = "test.BlocksUntilInterruptedPlugin", version = "1.0.0")
     static final class BlocksUntilInterruptedPlugin
@@ -70,7 +71,7 @@ final class TestPlugins {
         private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch interrupted = new CountDownLatch(1);
 
-        public record Input() {}
+        public record Input(String failOn, String value) {}
         public record Out() implements TaskOutput {}
 
         CountDownLatch started() { return started; }
@@ -79,6 +80,9 @@ final class TestPlugins {
 
         @Override
         public Out run(RunContext<Input> ctx) throws InterruptedException {
+            if (ctx.input().failOn() != null && ctx.input().failOn().equals(ctx.input().value())) {
+                throw new NonRetryableException("BOOM", "Fail requested for value=" + ctx.input().value());
+            }
             started.countDown();
             try {
                 new CountDownLatch(1).await();

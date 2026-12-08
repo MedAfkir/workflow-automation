@@ -37,7 +37,7 @@ import java.util.stream.Stream;
  * been reached. In {@link #open} it ends the Attempt of a Task run that a stopped worker left
  * RUNNING. When an Attempt fails and the Task's retry policy allows another, it plans the next
  * Attempt of the same Task run, which {@link #ready} offers again once its earliest start time
- * has been reached. A failure counts unless its Task
+ * has been reached. A failure counts unless its Task, or the Flowable task it propagates to,
  * allows failure: one that counts saves every Task downstream of it, transitively, as SKIPPED,
  * while one that does not count lets its dependents run and does not fail the Execution. Under
  * FAIL_FAST, the first failure that counts trips it: nothing new starts, every Task not started
@@ -47,10 +47,14 @@ import java.util.stream.Stream;
  * <p>A Flowable task that spawns children has one PENDING Child task run saved per child,
  * and its own Task run stays RUNNING until they have all settled. The children of an
  * Iteration, or of a branch, run in declared order, each once the one before it succeeded; a
- * failed one skips the rest of them. At most the ForEach's concurrency of Iterations run at a
- * time. The parent then ends SUCCESS with its children's outputs, FAILED with the error of its
- * first child that failed, or as a Cancelled task run if FAIL_FAST tripped, which also skips
- * every PENDING child. A child that Waits fails with code {@code WAIT_IN_PARALLEL_CHILD}.
+ * failed one skips the rest of them, while the other Iterations follow the error handling: a
+ * child's failure propagates to its parent, so it trips FAIL_FAST as soon as it ends if its
+ * parent's failure would. At most the ForEach's concurrency of Iterations run at a time. Once
+ * its children have settled, the parent ends with their outputs: SUCCESS, FAILED with the error
+ * of its first child that failed on its own rather than cancelled by FAIL_FAST, or otherwise as
+ * a Cancelled task run.
+ * FAIL_FAST also skips every PENDING child. A child that Waits fails with code
+ * {@code WAIT_IN_PARALLEL_CHILD}.
  *
  * <p>It reads the time from the given {@link InstantSource} only.
  *
@@ -233,11 +237,12 @@ public final class ExecutionPlanner {
                 hasAttemptsLeft(task, taskRun), failureTripsFailFast(task));
     }
 
-    // A child has no retry policy, and only its parent's failure may trip FAIL_FAST.
+    // A child has no retry policy.
     private StartedTaskRun startChild(ScheduledStep step) {
         var taskRun = taskRuns.save(children.get(step.taskRunId()).started());
         children.put(taskRun.id(), taskRun);
-        return new StartedTaskRun(taskRun, step.taskDef(), contextFor(taskRun, step), false, false);
+        return new StartedTaskRun(taskRun, step.taskDef(), contextFor(taskRun, step), false,
+                childFailureTripsFailFast(taskRun));
     }
 
     /**
@@ -249,9 +254,10 @@ public final class ExecutionPlanner {
      * time. Any other failure ends the Task run; if its Task does not allow failure, it saves
      * every Task downstream of it as SKIPPED and trips FAIL_FAST under that error handling,
      * which cancels every planned Attempt and saves every Task not started yet as SKIPPED. A
-     * Wait holds back the Tasks that depend on it until its wake time. Children a Flowable task
-     * spawns are saved as PENDING Child task runs, unless FAIL_FAST tripped, which cancels the
-     * Flowable task's Task run instead.
+     * failed Child task run skips the rest of its Iteration and trips FAIL_FAST if its parent's
+     * failure would. A Wait holds back the Tasks that depend on it until its wake time. Children
+     * a Flowable task spawns are saved as PENDING Child task runs, unless FAIL_FAST tripped,
+     * which cancels the Flowable task's Task run instead.
      */
     public void record(StartedTaskRun started, Outcome outcome) {
         var task = started.task();
@@ -300,9 +306,12 @@ public final class ExecutionPlanner {
 
     private void childEnded(TaskRun child) {
         children.put(child.id(), child);
-        var parent = parents.get(child.parentTaskRunId());
+        var parent = parentOf(child);
         if (child.state() == TaskRunState.FAILED) {
             skipTheRestOfTheIterationOf(parent, child);
+            if (childFailureTripsFailFast(child)) {
+                tripFailFast(child);
+            }
         }
         endWhenSettled(parent);
     }
@@ -328,8 +337,9 @@ public final class ExecutionPlanner {
         }
     }
 
-    // Ends a parent whose children have all settled: SUCCESS if they all succeeded, cancelled
-    // if FAIL_FAST tripped, otherwise FAILED with the error of its first child that failed.
+    // Ends a parent whose children have all settled, with their outputs. It fails with the error
+    // of its first child that failed on its own; when FAIL_FAST tripped on another Task run, its
+    // children may all have been cancelled or skipped instead, and so is it.
     private void endWhenSettled(Parent parent) {
         var parentChildren = parent.iterations().stream().flatMap(List::stream).map(children::get).toList();
         // Ending a nested parent may end its own parent, which skipPendingChildren then reaches.
@@ -338,20 +348,32 @@ public final class ExecutionPlanner {
             return;
         }
         parents.remove(parent.taskRun().id());
+        var childOutputs = outputsOf(parent);
+        var failedOnItsOwn = parentChildren.stream()
+                .filter(child -> child.state() == TaskRunState.FAILED)
+                .filter(child -> failFastReason == null || !child.isCancelled())
+                .findFirst();
         TaskRun ended;
         if (parentChildren.stream().allMatch(child -> child.state() == TaskRunState.SUCCESS)) {
-            ended = taskRuns.save(parent.taskRun().succeeded(outputsOf(parent)));
-        } else if (failFastReason != null) {
-            ended = saveCancelled(parent.taskRun());
+            ended = taskRuns.save(parent.taskRun().succeeded(childOutputs));
+        } else if (failedOnItsOwn.isPresent()) {
+            var failed = failedOnItsOwn.get();
+            ended = taskRuns.save(parent.taskRun().withOutputs(childOutputs)
+                    .failed(failed.errorCode(), childFailureMessage(failed, failed.errorMessage())));
         } else {
-            var failed = parentChildren.stream()
-                    .filter(child -> child.state() == TaskRunState.FAILED)
-                    .findFirst().orElseThrow();
-            ended = taskRuns.save(parent.taskRun().failed(failed.errorCode(), "Child " + failed.taskId().value()
-                    + (failed.iteration() == null ? "" : " of Iteration " + failed.iteration())
-                    + " failed: " + failed.errorMessage()));
+            ended = saveCancelled(parent.taskRun().withOutputs(childOutputs));
         }
         taskRunEnded(parent.task(), ended);
+    }
+
+    private Parent parentOf(TaskRun child) {
+        return parents.get(child.parentTaskRunId());
+    }
+
+    private static String childFailureMessage(TaskRun child, String message) {
+        return "Child " + child.taskId().value()
+                + (child.iteration() == null ? "" : " of Iteration " + child.iteration())
+                + " failed: " + message;
     }
 
     // A ForEach's children carry their Iteration: each child's outputs are a list with one entry
@@ -388,6 +410,14 @@ public final class ExecutionPlanner {
         return failureCounts(task) && revision.definition().errorHandling() == ErrorHandling.FAIL_FAST;
     }
 
+    // A child's failure ends its parent FAILED, so it trips FAIL_FAST when its parent's would.
+    private boolean childFailureTripsFailFast(TaskRun child) {
+        var parent = parentOf(child);
+        return parent.taskRun().isRoot()
+                ? failureTripsFailFast(parent.task())
+                : childFailureTripsFailFast(parent.taskRun());
+    }
+
     private boolean isSettledForDependents(TaskId taskId) {
         return switch (states.get(taskId)) {
             case SUCCEEDED -> true;
@@ -402,12 +432,28 @@ public final class ExecutionPlanner {
             return;
         }
         skipDownstreamOf(task.id());
-        if (failureTripsFailFast(task) && failFastReason == null) {
-            failFastReason = "Task " + task.id().value() + " failed: " + failed.errorMessage();
-            cancelPlannedAttempts();
-            skipNotStarted(taskId -> true);
-            skipPendingChildren();
+        if (failureTripsFailFast(task)) {
+            tripFailFast(failed);
         }
+    }
+
+    // The first failure that trips FAIL_FAST names it; nothing new starts after it.
+    private void tripFailFast(TaskRun failed) {
+        if (failFastReason != null) {
+            return;
+        }
+        failFastReason = rootTaskFailureMessage(failed, failed.errorMessage());
+        cancelPlannedAttempts();
+        skipNotStarted(taskId -> true);
+        skipPendingChildren();
+    }
+
+    // Built ahead of the parents ending FAILED, which they do only once their other children
+    // have settled, with the same message at each level.
+    private String rootTaskFailureMessage(TaskRun failed, String message) {
+        return failed.isRoot()
+                ? "Task " + failed.taskId().value() + " failed: " + message
+                : rootTaskFailureMessage(parentOf(failed).taskRun(), childFailureMessage(failed, message));
     }
 
     private void skipDownstreamOf(TaskId failed) {
@@ -497,7 +543,7 @@ public final class ExecutionPlanner {
 
     /**
      * Whether FAIL_FAST has tripped. It can trip on an outcome that does not trip it by itself:
-     * a Child task run's failure that ends its parent.
+     * a Child task run's Wait, which is recorded as a failure.
      */
     public boolean failFastTripped() {
         return failFastReason != null;

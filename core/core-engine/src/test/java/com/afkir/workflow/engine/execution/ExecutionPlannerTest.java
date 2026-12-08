@@ -1027,6 +1027,123 @@ class ExecutionPlannerTest {
     }
 
     @Test
+    void shouldEndAFailedForEachWithNullInItsOutputsAtTheIterationWhoseChildFailed() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null, task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(1, List.of("a", "b", "c"), task("fetch"), task("log_item")));
+
+        for (var ready = planner.ready(); !ready.isEmpty(); ready = planner.ready()) {
+            var started = planner.start(ready.getFirst());
+            var value = started.context().contextOverrides().get("value");
+            planner.record(started, value.equals("b") ? failed("BOOM", "it broke") : succeeded(Map.of("message", value)));
+        }
+
+        assertThat(taskRuns.childRuns())
+                .filteredOn(child -> child.iteration() == 1)
+                .extracting(TaskRun::state)
+                .containsExactly(TaskRunState.FAILED, TaskRunState.SKIPPED);
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.state()).isEqualTo(TaskRunState.FAILED);
+        assertThat(loop.outputs()).isEqualTo(Map.of(
+                "fetch", Arrays.asList(Map.of("message", "a"), null, Map.of("message", "c")),
+                "log_item", Arrays.asList(Map.of("message", "a"), null, Map.of("message", "c"))));
+    }
+
+    @Test
+    void shouldFailAParentWithTheErrorOfAChildWhoseOwnFailureHasCodeCancelled() {
+        var planner = open(revision(ErrorHandling.CONTINUE, null, task("loop")));
+        planner.record(planner.start(stepFor(planner, "loop")), forEach(1, List.of("a"), task("fetch")));
+
+        planner.record(planner.start(childStepFor(planner, "fetch", 0)), failed("CANCELLED", "the remote job was cancelled"));
+
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.errorCode()).isEqualTo("CANCELLED");
+        assertThat(loop.errorMessage()).isEqualTo("Child fetch of Iteration 0 failed: the remote job was cancelled");
+    }
+
+    @Test
+    void shouldTripFailFastAndCancelTheChildTaskRunInFlightInAnotherIterationWhenAChildFails() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null, task("loop"), task("after_loop")));
+        planner.record(planner.start(stepFor(planner, "loop")),
+                forEach(2, List.of("a", "b", "c"), task("fetch"), task("log_item")));
+        var inFlight = planner.start(childStepFor(planner, "fetch", 0));
+        var broken = planner.start(childStepFor(planner, "fetch", 1));
+        assertThat(broken.tripsFailFast(failed("BOOM", "it broke"))).isTrue();
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(planner.failFastTripped()).isTrue();
+        assertThat(planner.ready()).isEmpty();
+        planner.record(inFlight, failed("INTERRUPTED", "Task was interrupted"));
+
+        assertThat(taskRuns.childRuns())
+                .extracting(child -> child.taskId().value(), TaskRun::iteration, TaskRun::state, TaskRun::errorCode)
+                .containsExactly(
+                        tuple("fetch", 0, TaskRunState.FAILED, "CANCELLED"),
+                        tuple("log_item", 0, TaskRunState.SKIPPED, null),
+                        tuple("fetch", 1, TaskRunState.FAILED, "BOOM"),
+                        tuple("log_item", 1, TaskRunState.SKIPPED, null),
+                        tuple("fetch", 2, TaskRunState.SKIPPED, null),
+                        tuple("log_item", 2, TaskRunState.SKIPPED, null));
+        assertThat(taskRuns.childRuns().getFirst().errorMessage())
+                .isEqualTo("Cancelled: Task loop failed: Child fetch of Iteration 1 failed: it broke");
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.errorCode()).isEqualTo("BOOM");
+        assertThat(loop.errorMessage()).isEqualTo("Child fetch of Iteration 1 failed: it broke");
+        assertThat(taskRuns.onlyRun("after_loop").state()).isEqualTo(TaskRunState.SKIPPED);
+        assertThat(planner.verdict())
+                .isEqualTo(new Verdict.Failed("Task loop failed: Child fetch of Iteration 1 failed: it broke"));
+    }
+
+    @Test
+    void shouldTripFailFastAtOnceWhenAChildNestedInAForEachFails() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null, task("outer")));
+        planner.record(planner.start(stepFor(planner, "outer")), forEach(1, List.of("x"), task("inner")));
+        planner.record(planner.start(childStepFor(planner, "inner", 0)), forEach(2, List.of("y", "z"), task("log_item")));
+        var inFlight = planner.start(childStepFor(planner, "log_item", 1));
+
+        planner.record(planner.start(childStepFor(planner, "log_item", 0)), failed("BOOM", "it broke"));
+
+        assertThat(planner.failFastTripped()).isTrue();
+        planner.record(inFlight, failed("INTERRUPTED", "Task was interrupted"));
+        assertThat(taskRuns.onlyRun("outer").errorMessage())
+                .isEqualTo("Child inner of Iteration 0 failed: Child log_item of Iteration 0 failed: it broke");
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Failed(
+                "Task outer failed: Child inner of Iteration 0 failed: Child log_item of Iteration 0 failed: it broke"));
+    }
+
+    @Test
+    void shouldStartTheDependentsWithoutTrippingFailFastWhenAChildOfAParentThatAllowsFailureFails() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null, allowingFailure(task("loop")), task("after_loop")));
+        planner.record(planner.start(stepFor(planner, "loop")), forEach(2, List.of("a", "b"), task("fetch")));
+        var broken = planner.start(childStepFor(planner, "fetch", 0));
+        var other = planner.start(childStepFor(planner, "fetch", 1));
+        assertThat(broken.tripsFailFast(failed("BOOM", "it broke"))).isFalse();
+
+        planner.record(broken, failed("BOOM", "it broke"));
+        planner.record(other, succeeded(Map.of()));
+
+        assertThat(planner.failFastTripped()).isFalse();
+        assertThat(taskRuns.onlyRun("loop").state()).isEqualTo(TaskRunState.FAILED);
+        planner.record(planner.start(stepFor(planner, "after_loop")), succeeded(Map.of("n", 1)));
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Succeeded(Map.of("after_loop", Map.of("n", 1))));
+    }
+
+    @Test
+    void shouldNotTripFailFastWhenAChildNestedInAParentThatAllowsFailureFails() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null, allowingFailure(task("outer"))));
+        planner.record(planner.start(stepFor(planner, "outer")), forEach(1, List.of("x"), task("inner")));
+        planner.record(planner.start(childStepFor(planner, "inner", 0)), forEach(1, List.of("y"), task("log_item")));
+        var broken = planner.start(childStepFor(planner, "log_item", 0));
+        assertThat(broken.tripsFailFast(failed("BOOM", "it broke"))).isFalse();
+
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        assertThat(planner.failFastTripped()).isFalse();
+        assertThat(planner.verdict()).isEqualTo(new Verdict.Succeeded(Map.of()));
+    }
+
+    @Test
     void shouldFailAChildTaskRunThatWaitsAndSkipTheRestOfItsBranch() {
         var planner = open(revision(ErrorHandling.CONTINUE, null, task("check")));
         planner.record(planner.start(stepFor(planner, "check")), branch(task("pause"), task("log")));
@@ -1065,6 +1182,24 @@ class ExecutionPlannerTest {
         assertThat(loop.errorCode()).isEqualTo("CANCELLED");
         assertThat(loop.errorMessage()).isEqualTo("Cancelled: Task broken failed: it broke");
         assertThat(planner.verdict()).isEqualTo(new Verdict.Failed("Task broken failed: it broke"));
+    }
+
+    @Test
+    void shouldEndACancelledParentWithTheOutputsOfItsChildrenThatSucceeded() {
+        var planner = open(revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(task("loop")),
+                dependingOn(task("broken"))));
+        var broken = planner.start(stepFor(planner, "broken"));
+        planner.record(planner.start(stepFor(planner, "loop")), forEach(1, List.of("a", "b"), task("log_item")));
+        planner.record(planner.start(childStepFor(planner, "log_item", 0)), succeeded(Map.of("message", "a")));
+        var inFlight = planner.start(childStepFor(planner, "log_item", 1));
+        planner.record(broken, failed("BOOM", "it broke"));
+
+        planner.record(inFlight, failed("INTERRUPTED", "Task was interrupted"));
+
+        var loop = taskRuns.onlyRun("loop");
+        assertThat(loop.errorCode()).isEqualTo("CANCELLED");
+        assertThat(loop.outputs()).isEqualTo(Map.of("log_item", Arrays.asList(Map.of("message", "a"), null)));
     }
 
     @Test

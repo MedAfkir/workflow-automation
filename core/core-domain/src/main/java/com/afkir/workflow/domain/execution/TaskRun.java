@@ -38,6 +38,8 @@ public record TaskRun(
         List<Attempt> attempts
 ) {
 
+    private static final String CANCELLED = "CANCELLED";
+
     public TaskRun {
         if (id == null || executionId == null || taskId == null) {
             throw new IllegalArgumentException("ids required");
@@ -97,6 +99,19 @@ public record TaskRun(
                 resolvedInputs, outputs, errorMessage, errorCode,
                 startedAt, endedAt, createdAt,
                 withRunningAttempt(attempt -> attempt.withInputs(resolvedInputs)));
+    }
+
+    /**
+     * Sets the outputs of the Task run and of its running Attempt, which a transition that
+     * takes no outputs, such as {@link #failed}, carries forward.
+     */
+    public TaskRun withOutputs(Map<String, Object> outs) {
+        return new TaskRun(id, executionId, taskId, taskType,
+                parentTaskRunId, iteration, childTask,
+                sequence, state,
+                inputs, outs, errorMessage, errorCode,
+                startedAt, endedAt, createdAt,
+                withRunningAttempt(attempt -> attempt.withOutputs(outs)));
     }
 
     /**
@@ -171,7 +186,12 @@ public record TaskRun(
                 sequence, state,
                 inputs, outputs, this.errorMessage, this.errorCode,
                 startedAt, endedAt, createdAt,
-                kept).failed("CANCELLED", errorMessage);
+                kept).failed(CANCELLED, errorMessage);
+    }
+
+    /** Whether it ended as a Cancelled task run, as {@link #cancelled} ends it. */
+    public boolean isCancelled() {
+        return state == TaskRunState.FAILED && CANCELLED.equals(errorCode);
     }
 
     /** Marks a Task run that never started as SKIPPED: it will not run. */
