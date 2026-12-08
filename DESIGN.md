@@ -44,7 +44,7 @@ typography:
     letterSpacing: "normal"
   label:
     fontFamily: "Berkeley Mono, JetBrains Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: "10px"
+    fontSize: "11px"
     fontWeight: 400
     lineHeight: 1.4
     letterSpacing: "0.12em"
@@ -214,7 +214,7 @@ contrasting families.
 - **Body** (400–500, 13px, ~1.4): primary row label, UI body.
 - **Meta** (400, 11px, ~1.4, `tabular-nums`): metadata, durations,
   timestamps, middot separators.
-- **Label** (400, 10px, `letter-spacing: 0.12em`, UPPERCASE): column labels
+- **Label** (400, 11px, `letter-spacing: 0.12em`, UPPERCASE): column labels
   and rail section titles.
 - **Mono-caption** (400, 10px): node subtypes, short hashes.
 

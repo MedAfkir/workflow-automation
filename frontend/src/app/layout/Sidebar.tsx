@@ -41,8 +41,8 @@ export function Sidebar() {
       )}
     >
       <div className="flex h-16 items-center gap-2 border-b border-cmd-line px-5">
-        <div className={cn('flex h-7 w-7 items-center justify-center rounded-md', 'bg-cmd-accent')}>
-          <Workflow className="h-3.5 w-3.5 text-cmd-bg" />
+        <div className="flex h-7 w-7 items-center justify-center rounded-md border border-cmd-line bg-cmd-surface">
+          <Workflow className="h-3.5 w-3.5 text-cmd-fg" />
         </div>
         <div>
           <div className="font-mono text-base font-semibold text-cmd-fg">workflow</div>
