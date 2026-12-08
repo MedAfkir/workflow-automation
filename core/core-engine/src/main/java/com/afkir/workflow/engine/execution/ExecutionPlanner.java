@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -33,8 +34,10 @@ import java.util.stream.Stream;
  * policy allows another, it plans the next Attempt of the same Task run, which {@link #ready}
  * offers again once its earliest start time has been reached. A failure counts unless its Task
  * allows failure: one that counts saves every Task downstream of it, transitively, as SKIPPED,
- * while one that does not count lets its dependents run and does not fail the Execution. It
- * reads the time from the given {@link InstantSource} only.
+ * while one that does not count lets its dependents run and does not fail the Execution. Under
+ * FAIL_FAST, the first failure that counts trips it: nothing new starts, every Task not started
+ * yet is saved as SKIPPED, and every Task run still in flight that then fails is saved as a
+ * Cancelled task run. It reads the time from the given {@link InstantSource} only.
  *
  * <p>Not thread-safe: one instance serves one call to the runner and is confined to the
  * runner thread. Call {@link #open} once before anything else. Workers only ever see the
@@ -114,7 +117,10 @@ public final class ExecutionPlanner {
                 case WAITING -> holdBack(row, wakeTimeOf(row));
                 case RUNNING -> row.plannedAttempt().ifPresentOrElse(
                         planned -> holdBackUntilDue(row, planned.earliestStartAt()),
-                        () -> leftRunning.add(row));
+                        () -> {
+                            states.put(row.taskId(), State.RUNNING);
+                            leftRunning.add(row);
+                        });
                 case PENDING -> { }
             }
         }
@@ -151,7 +157,8 @@ public final class ExecutionPlanner {
     /**
      * Starts the next Attempt of the Task run of a step {@link #ready()} returned, the planned
      * one if there is one, saves the Task run RUNNING and hands back its snapshot, whose
-     * context holds the outputs of every Task finished so far.
+     * context holds the outputs of every Task finished so far and which tells, through
+     * {@link StartedTaskRun#tripsFailFast}, which Outcomes {@link #record} would trip FAIL_FAST on.
      */
     public StartedTaskRun start(ScheduledStep step) {
         var task = step.taskDef();
@@ -160,22 +167,27 @@ public final class ExecutionPlanner {
                 ? planned.taskRun().started()
                 : newTaskRun(task).started());
         states.put(task.id(), State.RUNNING);
-        return new StartedTaskRun(taskRun, task, contextFor(taskRun, step));
+        return new StartedTaskRun(taskRun, task, contextFor(taskRun, step),
+                hasAttemptsLeft(task, taskRun), failureTripsFailFast(task));
     }
 
     /**
      * Saves how the running Attempt of a started Task run ended, on the row {@code started}
-     * carries, and applies its consequences. A retryable failure with Attempts left under the
-     * Task's retry policy plans the next Attempt, held back until its earliest start time,
-     * unless FAIL_FAST already tripped. Any other failure ends the Task run; if its Task does
-     * not allow failure, it saves every Task downstream of it as SKIPPED and trips FAIL_FAST
-     * under that error handling, which cancels every planned Attempt. A Wait holds back the
-     * Tasks that depend on it until its wake time.
+     * carries, and applies its consequences. Once FAIL_FAST tripped, a failure ends the Task
+     * run as FAILED with code {@code CANCELLED} and a message naming the Task that tripped it,
+     * while the Attempt keeps its own error. Before that, a retryable failure with Attempts left
+     * under the Task's retry policy plans the next Attempt, held back until its earliest start
+     * time. Any other failure ends the Task run; if its Task does not allow failure, it saves
+     * every Task downstream of it as SKIPPED and trips FAIL_FAST under that error handling,
+     * which cancels every planned Attempt and saves every Task not started yet as SKIPPED. A
+     * Wait holds back the Tasks that depend on it until its wake time.
      */
     public void record(StartedTaskRun started, Outcome outcome) {
         var task = started.task();
         switch (outcome) {
-            case Outcome.Failed failed when failed.retryable() && hasAttemptsLeft(task, started.taskRun()) ->
+            case Outcome.Failed _, Outcome.Crashed _ when failFastReason != null ->
+                    fail(task, saveCancelled(outcome.endedOn(started.taskRun())));
+            case Outcome.Failed failed when started.retries(failed) ->
                     planNextAttempt(task, started.taskRun().withInputs(failed.resolvedInputs())
                             .attemptFailed(failed.code(), failed.message()));
             case Outcome.Succeeded _ -> succeed(taskRuns.save(outcome.endedOn(started.taskRun())));
@@ -186,6 +198,10 @@ public final class ExecutionPlanner {
 
     private static boolean failureCounts(TaskDefinition task) {
         return !task.allowFailure();
+    }
+
+    private boolean failureTripsFailFast(TaskDefinition task) {
+        return failureCounts(task) && revision.definition().errorHandling() == ErrorHandling.FAIL_FAST;
     }
 
     private boolean isSettledForDependents(TaskId taskId) {
@@ -202,17 +218,21 @@ public final class ExecutionPlanner {
             return;
         }
         skipDownstreamOf(task.id());
-        if (revision.definition().errorHandling() == ErrorHandling.FAIL_FAST && failFastReason == null) {
+        if (failureTripsFailFast(task) && failFastReason == null) {
             failFastReason = "Task " + task.id().value() + " failed: " + failed.errorMessage();
             cancelPlannedAttempts();
+            skipNotStarted(taskId -> true);
         }
     }
 
     private void skipDownstreamOf(TaskId failed) {
-        var downstream = downstreamOf(failed);
+        skipNotStarted(downstreamOf(failed)::contains);
+    }
+
+    private void skipNotStarted(Predicate<TaskId> toSkip) {
         for (var task : tasks) {
             // A Task saved SKIPPED before the Execution resumed keeps its Task run.
-            if (downstream.contains(task.id()) && states.get(task.id()) == State.PENDING) {
+            if (toSkip.test(task.id()) && states.get(task.id()) == State.PENDING) {
                 taskRuns.save(newTaskRun(task).skipped());
                 states.put(task.id(), State.SKIPPED);
             }
@@ -268,10 +288,14 @@ public final class ExecutionPlanner {
         for (var planned : plannedAttempts.values()) {
             log.info("Task {} Attempt {} cancelled: {}", planned.taskRun().taskId().value(),
                     planned.taskRun().latestAttemptNumber(), failFastReason);
-            var cancelled = taskRuns.save(planned.taskRun().cancelled("Cancelled: " + failFastReason));
+            var cancelled = saveCancelled(planned.taskRun());
             fail(taskOf(cancelled.taskId()), cancelled);
         }
         plannedAttempts.clear();
+    }
+
+    private TaskRun saveCancelled(TaskRun taskRun) {
+        return taskRuns.save(taskRun.cancelled("Cancelled: " + failFastReason));
     }
 
     /**
