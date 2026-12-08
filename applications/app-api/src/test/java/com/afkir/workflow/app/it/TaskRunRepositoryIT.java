@@ -136,4 +136,16 @@ class TaskRunRepositoryIT extends IntegrationTestBase {
             assertThat(child.childTask()).isEqualTo(childTask);
         });
     }
+
+    @Test
+    void shouldReadBackHowManyIterationsOfAForEachRunAtATime() {
+        var execution = executions.save(
+                Execution.create(WorkflowId.generate(), UUID.randomUUID(), "MANUAL", null, Map.of()));
+        taskRuns.save(TaskRun.create(execution.id(), new TaskId("loop"), "test.ForEach", 1, Map.of())
+                .started().withIterationConcurrency(3));
+
+        var read = taskRuns.findByExecutionIdOrderBySequence(execution.id());
+
+        assertThat(read).singleElement().extracting(TaskRun::iterationConcurrency).isEqualTo(3);
+    }
 }
