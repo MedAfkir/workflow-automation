@@ -41,7 +41,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static com.afkir.workflow.engine.execution.WorkflowFixtures.dependingOn;
@@ -166,6 +168,25 @@ class WorkflowRunnerTest {
         assertThat(late.errorCode()).isEqualTo("CANCELLED");
         assertThat(late.errorMessage()).isEqualTo("Cancelled: Task broken failed: Released to fail");
         assertThat(slow.runsByTask()).doesNotContainKey("late");
+    }
+
+    @Test
+    void shouldSaveHowAChildTaskRunEndedWhenFailFastInterruptsItsParent() throws Exception {
+        var revision = revision(ErrorHandling.FAIL_FAST, null,
+                dependingOn(forEach("loop", List.of("a"), Map.of(
+                        "id", "item", "type", BLOCKING, "config", Map.of()))),
+                dependingOn(task("broken", FAILS_WHEN_RELEASED, Map.of())));
+        var running = CompletableFuture.supplyAsync(() -> run(revision));
+        assertThat(blocking.started().await(10, TimeUnit.SECONDS)).isTrue();
+
+        failsWhenReleased.release().countDown();
+
+        var execution = running.get(10, TimeUnit.SECONDS);
+        assertThat(execution.state()).isEqualTo(ExecutionState.FAILED);
+        assertThat(taskRuns.onlyRun("loop").errorCode()).isEqualTo("CANCELLED");
+        assertThat(childRuns())
+                .extracting(TaskRun::state, TaskRun::errorCode)
+                .containsExactly(tuple(TaskRunState.FAILED, "INTERRUPTED"));
     }
 
     @Test

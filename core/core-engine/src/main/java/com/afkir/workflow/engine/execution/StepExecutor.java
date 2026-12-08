@@ -198,8 +198,22 @@ public class StepExecutor {
             case FLOWABLE -> runFlowable(task, context, sequence, cancellation);
         };
 
-        taskRunRepository.save(outcome.endedOn(taskRun));
+        saveEnded(outcome.endedOn(taskRun));
         return outcome;
+    }
+
+    // A database write fails on an interrupted virtual thread, and FAIL_FAST interrupts the
+    // parent's worker: without this the Child task run would stay RUNNING. Remove with #26, which
+    // moves this write into the Execution planner.
+    private void saveEnded(TaskRun ended) {
+        var interrupted = Thread.interrupted();
+        try {
+            taskRunRepository.save(ended);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     private static Outcome toOutcome(TaskExecutionOutcome result) {

@@ -60,19 +60,26 @@ final class TestPlugins {
         }
     }
 
-    /** Blocks until its thread is interrupted, and counts {@link #interrupted()} down when it is. */
+    /**
+     * Blocks until its thread is interrupted. It counts {@link #started()} down once it blocks
+     * and {@link #interrupted()} down when it is interrupted.
+     */
     @Plugin(id = "test.BlocksUntilInterruptedPlugin", version = "1.0.0")
     static final class BlocksUntilInterruptedPlugin
             implements RunnableTask<BlocksUntilInterruptedPlugin.Input, BlocksUntilInterruptedPlugin.Out> {
+        private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch interrupted = new CountDownLatch(1);
 
         public record Input() {}
         public record Out() implements TaskOutput {}
 
+        CountDownLatch started() { return started; }
+
         CountDownLatch interrupted() { return interrupted; }
 
         @Override
         public Out run(RunContext<Input> ctx) throws InterruptedException {
+            started.countDown();
             try {
                 new CountDownLatch(1).await();
                 throw new IllegalStateException("unreachable");

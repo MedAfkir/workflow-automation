@@ -48,6 +48,10 @@ final class InMemoryTaskRunRepository implements TaskRunRepository {
 
     @Override
     public TaskRun save(TaskRun taskRun) {
+        // As on the database: the engine runs on virtual threads, whose sockets close on interrupt.
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("Closed by interrupt: cannot save the Task run of " + taskRun.taskId().value());
+        }
         var held = hold;
         if (held != null && held.matches(taskRun)) {
             hold = null;
