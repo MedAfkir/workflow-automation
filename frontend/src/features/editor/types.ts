@@ -1,7 +1,7 @@
 export interface DraftTask {
   id: string;
   type: string;
-  dependsOn: string[];
+  dependsOn?: string[];
   config: Record<string, unknown>;
   children: Record<string, DraftTask[]>;
 }
@@ -13,3 +13,5 @@ export interface DraftSnapshot {
 }
 
 export type EditorView = 'canvas' | 'yaml';
+
+export type TaskStart = 'previous' | 'rightAway' | 'chosen';

@@ -25,6 +25,7 @@ import {
 
 import { layoutTasks } from '@/features/workflows';
 
+import { draftEdges, resolveDependencies } from '../lib/dependencies';
 import { PLUGIN_DND_MIME } from '../lib/dnd';
 import { useEditorStore } from '../store';
 import type { DraftTask } from '../types';
@@ -73,7 +74,10 @@ function Flow({ invalidIds }: EditorCanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<EditorNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const structureSig = useMemo(
-    () => tasks.map((t) => `${t.id}:${t.dependsOn.join('.')}`).join('|'),
+    () =>
+      resolveDependencies(tasks)
+        .map((t) => `${t.id}${t.explicitDependencies ? ':' : '~'}${t.dependsOn.join('.')}`)
+        .join('|'),
     [tasks],
   );
   const latest = useRef({ tasks, selectedId, invalidIds, removeTask });
@@ -219,37 +223,7 @@ function buildGraph(
   nodes: Node<EditorNodeData>[];
   edges: Edge[];
 } {
-  const ids = new Set(tasks.map((t) => t.id));
-  const implicitPrev = new Map<string, string | null>();
-  let prev: string | null = null;
-  for (const t of tasks) {
-    implicitPrev.set(t.id, prev);
-    prev = t.id;
-  }
-  const edges: Edge[] = [];
-  for (const t of tasks) {
-    if (t.dependsOn.length > 0) {
-      for (const dep of t.dependsOn) {
-        if (!ids.has(dep)) continue;
-        edges.push({
-          id: `${dep}->${t.id}`,
-          source: dep,
-          target: t.id,
-        });
-      }
-    } else {
-      const implicit = implicitPrev.get(t.id);
-      if (implicit) {
-        edges.push({
-          id: `${implicit}~>${t.id}`,
-          source: implicit,
-          target: t.id,
-          className: 'dashed',
-          selectable: false,
-        });
-      }
-    }
-  }
+  const edges = draftEdges(tasks);
   const positions = layoutTasks(tasks, edges);
   const nodes: Node<EditorNodeData>[] = tasks.map((t) => {
     const branchCount = Object.values(t.children).reduce((n, kids) => n + kids.length, 0);
