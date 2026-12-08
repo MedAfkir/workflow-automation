@@ -47,7 +47,7 @@ Prettier formats the code, ESLint checks it. Both run on the whole `frontend` fo
 | `pnpm fix`          | `lint:fix` then `format`, the one to run before committing   |
 | `pnpm typecheck`    | Run the TypeScript compiler without emitting                 |
 | `pnpm check`        | `typecheck` + `lint` + `format:check`, as CI runs it         |
-| `pnpm test`         | Run the unit tests once with Vitest, as CI runs it           |
+| `pnpm test`         | Run the tests once with Vitest, as CI runs it                |
 
 To work on a single file:
 
@@ -59,12 +59,78 @@ pnpm exec eslint --fix src/features/workflows/pages/WorkflowsListPage.tsx
 In VS Code, install the Prettier and ESLint extensions and enable format on save; both pick up
 the project configuration (`.prettierrc.json`, `eslint.config.js`).
 
+## Tests
+
+`pnpm test` runs every `*.test.ts(x)` file under `src/` once, in jsdom. While working,
+`pnpm exec vitest` reruns the affected tests on each save, and
+`pnpm exec vitest run src/features/executions` runs one folder.
+
+### Page tests
+
+A page test opens a page at its address and checks what a user sees there. Only the network is
+faked: the page's components, queries and `api.ts` run as they do in the app. The test sits next
+to its page (`pages/ExecutionsListPage.test.tsx`).
+
+```tsx
+test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => [
+    anExecution({ id: 'exec-newest' }),
+    anExecution({ id: 'exec-oldest' }),
+  ]);
+
+  renderApp('/executions');
+
+  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-newest', 'exec-oldest']));
+});
+```
+
+- `renderApp(url)` (`src/test/renderApp.tsx`) renders the app's routes at `url`, sidebar
+  included, in a memory router with a fresh query client configured like the app's. It returns
+  Testing Library's render result plus `user`, a user-event instance for clicks and typing.
+- `fakeApi()` (`src/test/fakeApi.ts`) replaces `fetch` for one test. `api.get(path, handler)`
+  answers every GET on `path`, whatever its query string; calling it again for the same path
+  changes the next answers. The handler receives `{ method, url }` and:
+  - returns a value, sent as JSON with status 200;
+  - returns a `Response`, sent as is: `new Response(null, { status: 503 })`;
+  - throws, for a network failure: `throw new TypeError('Failed to fetch')`;
+  - returns `new Promise(() => {})` for a request that never answers, until the page aborts it.
+
+  `api.requests` lists the requests received, in order, each with its full URL. A request with no
+  handler fails the test.
+
+- A feature's `testing.ts` holds its test builders and screen readers. In `executions`,
+  `anExecution()` builds one item of the list API's answer and `listedExecutionIds()` reads the
+  listed Executions from top to bottom.
+- Find things on the screen the way a user does: by role, label or text, never by class name.
+- Name tests `should<Behaviour>[When<Condition>]`, as in the backend.
+
+### Demo mode
+
+The app reads `VITE_DEMO` once, when it loads. A demo test file sets it before any import and
+holds only demo tests (`ExecutionsListPage.demo.test.tsx`):
+
+```ts
+vi.hoisted(() => vi.stubEnv('VITE_DEMO', 'true'));
+```
+
+### Fake timers
+
+Timers are real unless a test calls `vi.useFakeTimers()`, and real again after each test. With
+fake timers on:
+
+- `await vi.advanceTimersByTimeAsync(5_000)` moves the clock and runs what falls due, such as the
+  list's 5s refresh. `vi.setSystemTime(...)` sets the time `Date.now()` returns.
+- `waitFor`, `findBy*` and `user` move the fake clock while they wait, so they work unchanged.
+  Testing Library only knows how to do that under Jest: `src/test/setup.ts` gives it a
+  `jest.advanceTimersByTime` that moves Vitest's clock.
+
 ## Project layout
 
 ```
 src/
   main.tsx              entry point
-  app/                  routes, providers, layout (AppShell, Sidebar)
+  app/                  routes, providers, query client, layout (AppShell, Sidebar)
   features/
     <feature>/
       api.ts            wire types, adapters, fetch functions (no React)
@@ -74,6 +140,7 @@ src/
       components/       UI of the feature, data comes in through props
       hooks/ lib/       feature-only hooks and pure helpers, when needed
       index.ts          public API of the feature
+      testing.ts        builders and screen readers for the feature's page tests
   shared/
     api/                fetch client, ApiError
     ui/                 Button, Badge, Kbd, PageHeader, Toolbar, ChipGroup, SearchField, Table, States
@@ -82,6 +149,7 @@ src/
     lib/                cn, formatters, env flags
   mocks/                demo data, only used when VITE_DEMO=true
   styles/               Tailwind entry, design tokens, React Flow overrides
+  test/                 page-test setup: renderApp, fakeApi, jsdom setup
 ```
 
 Features: `executions`, `workflows`, `editor`, `namespaces`, `plugins`, `secrets`, `landing`.
