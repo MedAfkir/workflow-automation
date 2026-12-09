@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { parseListFilter } from '@/features/executions/lib/listFilter';
 import { EXECUTION_STATES } from '@/features/executions/lib/state';
 import { listTabTitle } from '@/features/executions/lib/tabTitle';
+import { useBackendStatus } from '@/shared/api/backendStatus';
 import { errorMessage } from '@/shared/api/client';
 import type { FilterSchema } from '@/shared/filter/filterQuery';
 import { useDocumentTitle } from '@/shared/hooks/useDocumentTitle';
@@ -15,6 +16,8 @@ import { ExecutionFilters } from '../components/ExecutionFilters';
 import { ExecutionRowSkeleton } from '../components/ExecutionRow';
 import { ExecutionsTable } from '../components/ExecutionsTable';
 import { EXECUTION_COLUMNS, ROW_GRID } from '../components/grid';
+import { OutageBanner } from '../components/OutageBanner';
+import { RetryNowButton } from '../components/RetryNowButton';
 import { useExecutionsList } from '../queries';
 import type { ExecutionSummary } from '../types';
 
@@ -72,11 +75,14 @@ export function ExecutionsListPage() {
     setSubmittedQuery(value);
   };
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const { data, isLoading, isError, error, freshness } = useExecutionsList({
+  const { data, isLoading, isError, isFetching, error, freshness, refetch } = useExecutionsList({
     ...parseListFilter(submittedQuery),
     limit: LIST_LIMIT,
   });
   const executions = data ?? [];
+  const backendUnreachable = useBackendStatus((status) => status.reachable === false);
+  const lastError = useErrorKeptWhileRetrying(error);
+  const retry = () => void refetch({ cancelRefetch: false });
 
   useDocumentTitle(listTabTitle(executions));
   useHotkeys({ '/': () => searchInputRef.current?.focus() });
@@ -97,23 +103,36 @@ export function ExecutionsListPage() {
         searchInputRef={searchInputRef}
       />
 
-      {isError && !data ? (
-        <ErrorState title="Can't reach the backend" message={errorMessage(error)}>
-          <p className="mt-3 text-xs text-cmd-fg-dim">
-            Check the API on <span className="text-cmd-fg">:8080</span>. Retrying every 5s.
-          </p>
+      {!data && (isError || backendUnreachable) ? (
+        <ErrorState
+          title={backendUnreachable ? "Can't reach the API" : "Can't load the executions"}
+          message={lastError && errorMessage(lastError)}
+        >
+          <div className="mt-4 flex items-center justify-center gap-3">
+            <span className="text-xs text-cmd-fg-dim">Retrying every 5s.</span>
+            <RetryNowButton retrying={isFetching} onRetry={retry} />
+          </div>
         </ErrorState>
       ) : isLoading ? (
         <TableSkeleton grid={ROW_GRID} columns={EXECUTION_COLUMNS} rows={8}>
           <ExecutionRowSkeleton />
         </TableSkeleton>
       ) : (
-        <ExecutionsTable
-          executions={executions}
-          isFiltered={submittedQuery.trim() !== ''}
-          onClearFilters={() => submitQuery('')}
-        />
+        <>
+          {backendUnreachable && <OutageBanner retrying={isFetching} onRetry={retry} />}
+          <ExecutionsTable
+            executions={executions}
+            isFiltered={submittedQuery.trim() !== ''}
+            onClearFilters={() => submitQuery('')}
+          />
+        </>
       )}
     </div>
   );
+}
+
+function useErrorKeptWhileRetrying(error: Error | null) {
+  const [kept, setKept] = useState(error);
+  if (error && error !== kept) setKept(error);
+  return error ?? kept;
 }

@@ -63,7 +63,7 @@ export function NoMatches({ message, onClear, clearLabel = 'Clear filters' }: No
 
 interface ErrorStateProps {
   title: ReactNode;
-  message: ReactNode;
+  message?: ReactNode;
   children?: ReactNode;
   className?: string;
 }
@@ -81,7 +81,9 @@ export function ErrorState({ title, message, children, className }: ErrorStatePr
           <AlertTriangle className="h-4 w-4 text-run-failed" aria-hidden />
         </div>
         <div className="text-base text-cmd-fg">{title}</div>
-        <p className="mx-auto mt-2 max-w-sm break-all text-xs text-cmd-fg-mute">{message}</p>
+        {message && (
+          <p className="mx-auto mt-2 max-w-sm break-all text-xs text-cmd-fg-mute">{message}</p>
+        )}
         {children}
       </div>
     </div>

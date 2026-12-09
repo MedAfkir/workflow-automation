@@ -6,8 +6,10 @@ import { vi } from 'vitest';
 
 import { App } from '@/app/App';
 import { createQueryClient } from '@/app/queryClient';
+import { useBackendStatus } from '@/shared/api/backendStatus';
 
 export function renderApp(url: string) {
+  useBackendStatus.setState(useBackendStatus.getInitialState(), true);
   const user = userEvent.setup({ advanceTimers: advanceFakeTimers });
   const view = render(
     <QueryClientProvider client={createQueryClient()}>
