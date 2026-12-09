@@ -32,7 +32,8 @@ public class ExecutionLeaseRepositoryAdapter implements ExecutionLeaseRepository
                 SET leased_by = :worker,
                     leased_until = :until,
                     state = 'RUNNING',
-                    started_at = COALESCE(started_at, now())
+                    started_at = COALESCE(started_at, now()),
+                    wait_until = NULL
                 WHERE id IN (
                     SELECT id FROM execution
                     WHERE state = 'CREATED'

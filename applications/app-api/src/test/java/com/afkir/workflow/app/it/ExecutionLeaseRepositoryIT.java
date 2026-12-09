@@ -90,6 +90,20 @@ class ExecutionLeaseRepositoryIT extends IntegrationTestBase {
     }
 
     @Test
+    void shouldClearTheWakeTimeWhenClaimingASuspendedExecution() {
+        var revisionId = createWorkflowRevision();
+        var suspended = persistFreshExecution(revisionId);
+        setWaitUntil(suspended, Instant.now().minusSeconds(1));
+
+        var leased = leaseRepository.leaseReady("worker-1", Duration.ofMinutes(1), 10);
+
+        assertThat(leased).extracting(ExecutionId::value).containsExactly(suspended.value());
+        assertThat(executionRepository.findById(suspended)).get()
+                .extracting(Execution::waitUntil)
+                .isNull();
+    }
+
+    @Test
     void leaseReady_picks_rows_whose_lease_has_expired() {
         var revisionId = createWorkflowRevision();
         var orphan = persistFreshExecution(revisionId);
