@@ -1,9 +1,9 @@
 import { ChevronRight } from 'lucide-react';
-import { forwardRef, type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
+import { forwardRef, type KeyboardEvent, memo, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { isExecutionLive } from '@/features/executions/lib/state';
-import { waitingOf } from '@/features/executions/lib/waiting';
+import { type Waiting, waitingOf } from '@/features/executions/lib/waiting';
 import type { ExecutionSummary } from '@/features/executions/types';
 import { onEverySecond } from '@/shared/lib/clock';
 import { cn } from '@/shared/lib/cn';
@@ -28,6 +28,7 @@ interface ExecutionRowProps {
 }
 
 const ROW_PADDING_Y_PX = 10;
+const TOOLTIP_OFFSET_PX = ROW_PADDING_Y_PX + 2;
 
 export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(function ExecutionRow(
   { execution, active, tabIndex, onFocus },
@@ -54,8 +55,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
   const causeLabel = cause
     ? `, ${cause.taskId} attempt ${cause.attempt} of ${cause.maxAttempts}`
     : '';
-  const exact: ExactMoment | null =
-    waiting?.exact ?? (execution.startedAt ? { at: execution.startedAt } : null);
+  const exact = exactMomentOf(execution, waiting);
 
   return (
     <Link
@@ -95,18 +95,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       </div>
 
       <div className="min-w-0">
-        <Tooltip
-          content={execution.workflowKey}
-          side="top"
-          align="start"
-          offset={ROW_PADDING_Y_PX + 2}
-          shown={tooltips.shown}
-          onlyWhenTruncated
-        >
-          <div className="truncate font-mono text-base font-medium text-cmd-fg">
-            {execution.workflowKey}
-          </div>
-        </Tooltip>
+        <WorkflowKey workflowKey={execution.workflowKey} tooltipShown={tooltips.shown} />
         <div className="mt-0.5 truncate font-mono text-xs text-cmd-fg-mute group-hover:text-cmd-fg-dim">
           {execution.workflowNamespace}
           <span className="mx-1.5 text-cmd-line-strong">-</span>
@@ -128,38 +117,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         </div>
       </div>
 
-      <Tooltip
-        content={exact && <ExactTime {...exact} />}
-        side="bottom"
-        align="start"
-        offset={ROW_PADDING_Y_PX + 2}
-        shown={tooltips.shown}
-      >
-        <div
-          className={cn(
-            'flex min-w-0 flex-col justify-center self-stretch font-mono text-xs tabular-nums',
-            waiting?.kind === 'queued' && waiting.late ? 'text-run-waiting' : 'text-cmd-fg-dim',
-          )}
-        >
-          {waiting?.kind === 'suspended' ? (
-            <>
-              <div>suspended</div>
-              <div
-                className={cn(
-                  'mt-0.5 truncate',
-                  waiting.late
-                    ? 'text-run-waiting'
-                    : 'text-cmd-fg-mute group-hover:text-cmd-fg-dim',
-                )}
-              >
-                {waiting.text}
-              </div>
-            </>
-          ) : (
-            (waiting?.text ?? started)
-          )}
-        </div>
-      </Tooltip>
+      <StartedCell execution={execution} now={now} tooltipShown={tooltips.shown} />
 
       <div className="font-mono text-xs tabular-nums text-cmd-fg-dim">{duration ?? '-'}</div>
 
@@ -195,9 +153,79 @@ export function ExecutionRowSkeleton() {
   );
 }
 
+const WorkflowKey = memo(function WorkflowKey({
+  workflowKey,
+  tooltipShown,
+}: {
+  workflowKey: string;
+  tooltipShown: boolean;
+}) {
+  return (
+    <Tooltip
+      content={workflowKey}
+      side="top"
+      align="start"
+      offset={TOOLTIP_OFFSET_PX}
+      shown={tooltipShown}
+      onlyWhenTruncated
+    >
+      <div className="truncate font-mono text-base font-medium text-cmd-fg">{workflowKey}</div>
+    </Tooltip>
+  );
+});
+
+const StartedCell = memo(function StartedCell({
+  execution,
+  now,
+  tooltipShown,
+}: {
+  execution: ExecutionSummary;
+  now: number;
+  tooltipShown: boolean;
+}) {
+  const waiting = waitingOf(execution, now);
+  const exact = exactMomentOf(execution, waiting);
+  return (
+    <Tooltip
+      content={exact && <ExactTime {...exact} />}
+      side="bottom"
+      align="start"
+      offset={TOOLTIP_OFFSET_PX}
+      shown={tooltipShown}
+    >
+      <div
+        className={cn(
+          'flex min-w-0 flex-col justify-center self-stretch font-mono text-xs tabular-nums',
+          waiting?.kind === 'queued' && waiting.late ? 'text-run-waiting' : 'text-cmd-fg-dim',
+        )}
+      >
+        {waiting?.kind === 'suspended' ? (
+          <>
+            <div>suspended</div>
+            <div
+              className={cn(
+                'mt-0.5 truncate',
+                waiting.late ? 'text-run-waiting' : 'text-cmd-fg-mute group-hover:text-cmd-fg-dim',
+              )}
+            >
+              {waiting.text}
+            </div>
+          </>
+        ) : (
+          (waiting?.text ?? relativeTime(execution.startedAt, now))
+        )}
+      </div>
+    </Tooltip>
+  );
+});
+
 interface ExactMoment {
   lead?: string;
   at: string;
+}
+
+function exactMomentOf(execution: ExecutionSummary, waiting: Waiting | null): ExactMoment | null {
+  return waiting?.exact ?? (execution.startedAt ? { at: execution.startedAt } : null);
 }
 
 function ExactTime({ lead, at }: ExactMoment) {
