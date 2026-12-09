@@ -159,7 +159,7 @@ export function FilterInput<T>({
           aria-hidden
           className={cn(
             'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre',
-            'py-1.5 pl-7 pr-8 font-mono text-sm leading-5',
+            'py-1.5 pl-7 pr-8 font-mono text-sm leading-5 touch:text-xl',
           )}
         >
           {renderTokens(value, knownKeys)}
@@ -197,7 +197,7 @@ export function FilterInput<T>({
           }}
           className={cn(
             'relative w-full bg-transparent py-1.5 pl-7 pr-8',
-            'font-mono text-sm leading-5 text-transparent caret-cmd-fg',
+            'font-mono text-sm leading-5 text-transparent caret-cmd-fg touch:text-xl',
             'outline-none placeholder:text-cmd-fg-mute',
           )}
         />

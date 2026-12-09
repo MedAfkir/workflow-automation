@@ -251,7 +251,10 @@ truth".
 
 **The Tight-Scale Rule.** The scale lives between 10px and 15px. Hierarchy
 comes from weight (400/500/600) and foreground color
-(`fg`/`fg-dim`/`fg-mute`), not from large size gaps.
+(`fg`/`fg-dim`/`fg-mute`), not from large size gaps. One exception: on a
+touch screen a text field sets its text at 16px (`touch:text-xl`), because
+iOS Safari zooms into a smaller field when it gets focus. The toolbars'
+filter and search fields carry it.
 
 ## 4. Elevation
 
@@ -308,9 +311,24 @@ not through `box-shadow`.
 - Persistent 220px left rail, `raised` surface, right `line` hairline,
   13px mono labels. Active item: `selected` background and `accent` text.
   Item at rest: `fg-mute` → `hover:bg-hover hover:text-fg`.
-- Page header: an `h-16` bar, `raised` surface, underlined with a `line`
-  hairline. Keyboard model on every page: `/` focuses the filter, ↑/↓ move
+- Below 1024px the rail moves into a drawer behind a menu button. The
+  button sits in a 48px top bar (`raised`, `line` hairline) that keeps the
+  logo and the backend status in view. The drawer is the same rail over a
+  `bg` scrim at 70%: no shadow, no motion. Esc, a tap outside or picking a
+  page closes it.
+- Page header: at least `h-16`, growing with its description so the title
+  is never cut; `raised` surface, underlined with a `line` hairline.
+- Toolbar: wraps when its items lack room. The counter and the freshness
+  indicator move to the next line together; the filter keeps its width
+  until it is alone on its line.
+- Keyboard model on every page: `/` focuses the filter, ↑/↓ move
   through the rows, Enter opens (the row is an anchor), Esc leaves.
+
+### Lists on a phone
+- Below 768px the Executions list stacks each row: the status with the
+  failure cause and the time on the right; the Workflow key in full; then
+  the error on up to two lines, or the namespace and revision with the
+  duration on the right. The header row keeps STATUS and STARTED.
 
 ### Status (signature)
 Glyph, mono label and `run-*` color. **Color-blind safe by construction**:

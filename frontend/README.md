@@ -108,6 +108,9 @@ test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
   `scrollIntoView` that does nothing, so the arrow keys move through a table's rows.
   `fakeApi()` provides an `EventSource` that never sends, so an Execution's log stream stays
   empty.
+- jsdom has no `matchMedia` either. `src/test/setup.ts` provides one that answers the window-width
+  queries for a 1280px window. `resizeWindow(390)` (`src/test/windowWidth.ts`), called before
+  `renderApp`, renders the page in a narrower window until the test ends.
 
 - A feature's `testing.ts` holds its test builders and screen readers. In `executions`,
   `anExecution()` builds one item of the list API's answer and `listedExecutionIds()` reads the
@@ -164,11 +167,12 @@ src/
     api/                fetch client, ApiError, backend status
     ui/                 Button, Badge, Kbd, PageHeader, Toolbar, ChipGroup, SearchField, Table, States
     filter/             filter query language and FilterInput
-    hooks/              useHotkeys, useRovingFocus, useFocusTrap, useRefreshingQuery
+    hooks/              useHotkeys, useRovingFocus, useFocusTrap, useRefreshingQuery, useMediaQuery
     lib/                cn, formatters, env flags, the shared 1s clock
   mocks/                demo data, only used when VITE_DEMO=true
   styles/               Tailwind entry, design tokens, React Flow overrides
-  test/                 page-test setup: renderApp, fakeApi, pageVisibility, sidebar, jsdom setup
+  test/                 page-test setup: renderApp, fakeApi, pageVisibility, sidebar, windowWidth,
+                        jsdom setup
 ```
 
 Features: `executions`, `workflows`, `editor`, `namespaces`, `plugins`, `secrets`, `landing`.
@@ -226,7 +230,17 @@ Features: `executions`, `workflows`, `editor`, `namespaces`, `plugins`, `secrets
   | `text-base` | 13px |
   | `text-md`   | 14px |
   | `text-lg`   | 15px |
+  | `text-xl`   | 16px |
 
+  `text-xl` is only for a text field on a touch screen (`touch:text-xl`): iOS Safari zooms into a
+  smaller field when it gets focus.
+
+- `touch:` applies on touch screens, `@media (pointer: coarse)` (a plugin in
+  `tailwind.config.ts`).
+- Narrow windows: below 1024px (`NARROW_WINDOW`, Tailwind's `lg`) the sidebar moves into a drawer
+  behind a menu button; below 768px (`PHONE_WINDOW`, `md`) the Executions list stacks its rows. Both
+  queries are in `shared/lib/windowWidth.ts`. Read them with `useMediaQuery` only where the markup
+  changes; use Tailwind's `md:` and `lg:` for the rest.
 - Compose class names with `cn()` and declare component variants with `cva`. Prettier sorts the
   Tailwind classes.
 

@@ -1,4 +1,5 @@
 import type { Config } from 'tailwindcss';
+import plugin from 'tailwindcss/plugin';
 
 const token = (name: string) => `oklch(var(--${name}) / <alpha-value>)`;
 
@@ -14,6 +15,7 @@ const config: Config = {
       base: '13px',
       md: '14px',
       lg: '15px',
+      xl: '16px',
     },
     extend: {
       colors: {
@@ -94,7 +96,11 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    plugin(({ addVariant }) => {
+      addVariant('touch', '@media (pointer: coarse)');
+    }),
+  ],
 };
 
 export default config;

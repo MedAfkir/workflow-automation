@@ -15,12 +15,9 @@ import { useDocumentTitle } from '@/shared/hooks/useDocumentTitle';
 import { useHotkeys } from '@/shared/hooks/useHotkeys';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { ErrorState } from '@/shared/ui/States';
-import { TableSkeleton } from '@/shared/ui/Table';
 
 import { ExecutionFilters } from '../components/ExecutionFilters';
-import { ExecutionRowSkeleton } from '../components/ExecutionRow';
-import { ExecutionsTable } from '../components/ExecutionsTable';
-import { EXECUTION_COLUMNS, ROW_GRID } from '../components/grid';
+import { ExecutionsTable, ExecutionsTableSkeleton } from '../components/ExecutionsTable';
 import { OutageBanner } from '../components/OutageBanner';
 import { RetryNowButton } from '../components/RetryNowButton';
 import type { OpenedRow } from '../hooks/useBackToTheOpenedRow';
@@ -116,9 +113,7 @@ export function ExecutionsListPage() {
           </div>
         </ErrorState>
       ) : isLoading ? (
-        <TableSkeleton grid={ROW_GRID} columns={EXECUTION_COLUMNS} rows={8}>
-          <ExecutionRowSkeleton />
-        </TableSkeleton>
+        <ExecutionsTableSkeleton />
       ) : (
         <>
           {backendUnreachable && <OutageBanner retrying={isFetching} onRetry={retry} />}

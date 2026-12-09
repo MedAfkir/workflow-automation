@@ -23,6 +23,7 @@ import { StatusBadge } from './StatusBadge';
 
 interface ExecutionRowProps {
   execution: ExecutionSummary;
+  stacked?: boolean;
   active: boolean;
   tabIndex: number;
   onFocus: () => void;
@@ -37,7 +38,7 @@ const SELECTED_STATE_TEXT: Partial<Record<ExecutionState, string>> = {
 };
 
 export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(function ExecutionRow(
-  { execution, active, tabIndex, onFocus },
+  { execution, stacked = false, active, tabIndex, onFocus },
   ref,
 ) {
   const now = useNow(execution);
@@ -78,8 +79,8 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       aria-label={`${execution.workflowKey}, ${execution.state.toLowerCase()}${causeLabel}, ${when}`}
       aria-describedby={exact ? exactId : undefined}
       className={cn(
-        'group grid items-center gap-4 px-6 py-2.5',
-        ROW_GRID,
+        'group px-6 py-2.5',
+        stacked ? 'flex flex-col gap-1' : cn('grid items-center gap-4', ROW_GRID),
         'border-b border-cmd-line outline-none transition-colors',
         'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cmd-accent',
         active
@@ -91,55 +92,109 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
             : 'hover:bg-cmd-hover',
       )}
     >
-      <div className="min-w-0">
-        <StatusBadge
-          state={execution.state}
-          className={active ? SELECTED_STATE_TEXT[execution.state] : undefined}
-        />
-        {cause && (
-          <div className={cn('mt-0.5 flex gap-1 font-mono text-xs', secondary)}>
-            <span className="truncate">{cause.taskId}</span>{' '}
-            <span className="shrink-0 tabular-nums">
-              {cause.attempt}/{cause.maxAttempts}
-            </span>
+      {stacked ? (
+        <>
+          <div className="flex min-w-0 items-center gap-2">
+            <StatusBadge
+              state={execution.state}
+              className={active ? SELECTED_STATE_TEXT[execution.state] : undefined}
+            />
+            {cause && (
+              <FailureCause cause={cause} className={cn('min-w-0 shrink-[999]', secondary)} />
+            )}
+            <StartedCell
+              execution={execution}
+              now={now}
+              active={active}
+              tooltipShown={tooltips.shown}
+              stacked
+            />
           </div>
-        )}
-      </div>
 
-      <div className="min-w-0">
-        <WorkflowKey workflowKey={execution.workflowKey} tooltipShown={tooltips.shown} />
-        <div className={cn('mt-0.5 truncate font-mono text-xs', secondary)}>
-          {execution.workflowNamespace}
-          <span className="mx-1.5 text-cmd-line-strong">-</span>
-          rev {execution.workflowRevision}
-          <span className="mx-1.5 text-cmd-line-strong">-</span>
-          {shortId(execution.id)}
-          <span className="mx-1.5 text-cmd-line-strong">-</span>
-          {execution.triggerType.toLowerCase()}
-          {execution.errorMessage && (
-            <>
-              <span className="mx-1.5 text-cmd-line-strong">-</span>
-              <span className={active ? 'text-run-failed-strong' : 'text-run-failed'}>
-                {execution.errorMessage.length > 72
-                  ? execution.errorMessage.slice(0, 72) + '...'
-                  : execution.errorMessage}
-              </span>
-            </>
+          <WorkflowKey
+            workflowKey={execution.workflowKey}
+            tooltipShown={tooltips.shown}
+            className="[overflow-wrap:anywhere]"
+          />
+
+          {execution.errorMessage ? (
+            <div
+              className={cn(
+                'line-clamp-2 font-mono text-xs [overflow-wrap:anywhere]',
+                active ? 'text-run-failed-strong' : 'text-run-failed',
+              )}
+            >
+              {execution.errorMessage}
+            </div>
+          ) : (
+            <div className="flex gap-4 font-mono text-xs">
+              <div className={cn('min-w-0 truncate', secondary)}>
+                {execution.workflowNamespace}
+                <span className="mx-1.5 text-cmd-line-strong">-</span>
+                rev {execution.workflowRevision}
+              </div>
+              {duration && (
+                <div className="ml-auto shrink-0 tabular-nums text-cmd-fg-dim">{duration}</div>
+              )}
+            </div>
           )}
-        </div>
-      </div>
+        </>
+      ) : (
+        <>
+          <div className="min-w-0">
+            <StatusBadge
+              state={execution.state}
+              className={active ? SELECTED_STATE_TEXT[execution.state] : undefined}
+            />
+            {cause && <FailureCause cause={cause} className={cn('mt-0.5', secondary)} />}
+          </div>
 
-      <StartedCell execution={execution} now={now} active={active} tooltipShown={tooltips.shown} />
+          <div className="min-w-0">
+            <WorkflowKey
+              workflowKey={execution.workflowKey}
+              tooltipShown={tooltips.shown}
+              className="truncate"
+            />
+            <div className={cn('mt-0.5 truncate font-mono text-xs', secondary)}>
+              {execution.workflowNamespace}
+              <span className="mx-1.5 text-cmd-line-strong">-</span>
+              rev {execution.workflowRevision}
+              <span className="mx-1.5 text-cmd-line-strong">-</span>
+              {shortId(execution.id)}
+              <span className="mx-1.5 text-cmd-line-strong">-</span>
+              {execution.triggerType.toLowerCase()}
+              {execution.errorMessage && (
+                <>
+                  <span className="mx-1.5 text-cmd-line-strong">-</span>
+                  <span className={active ? 'text-run-failed-strong' : 'text-run-failed'}>
+                    {execution.errorMessage.length > 72
+                      ? execution.errorMessage.slice(0, 72) + '...'
+                      : execution.errorMessage}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
 
-      <div className="font-mono text-xs tabular-nums text-cmd-fg-dim">{duration ?? '-'}</div>
+          <StartedCell
+            execution={execution}
+            now={now}
+            active={active}
+            tooltipShown={tooltips.shown}
+            stacked={false}
+          />
 
-      <ChevronRight
-        className={cn(
-          'h-3.5 w-3.5 text-cmd-fg-mute transition-opacity',
-          'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100',
-        )}
-        aria-hidden
-      />
+          <div className="font-mono text-xs tabular-nums text-cmd-fg-dim">{duration ?? '-'}</div>
+
+          <ChevronRight
+            className={cn(
+              'h-3.5 w-3.5 text-cmd-fg-mute transition-opacity',
+              'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100',
+            )}
+            aria-hidden
+          />
+        </>
+      )}
 
       {exact && (
         <span id={exactId} className="sr-only">
@@ -151,7 +206,34 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
   );
 });
 
-export function ExecutionRowSkeleton() {
+function FailureCause({
+  cause,
+  className,
+}: {
+  cause: NonNullable<ExecutionSummary['failureCause']>;
+  className: string;
+}) {
+  return (
+    <div className={cn('flex gap-1 font-mono text-xs', className)}>
+      <span className="truncate">{cause.taskId}</span>{' '}
+      <span className="shrink-0 tabular-nums">
+        {cause.attempt}/{cause.maxAttempts}
+      </span>
+    </div>
+  );
+}
+
+export function ExecutionRowSkeleton({ stacked = false }: { stacked?: boolean }) {
+  if (stacked) {
+    return (
+      <>
+        <SkeletonBar className="w-20" />
+        <SkeletonBar className="w-12" />
+        <SkeletonBar className="col-span-2 mt-1.5 w-40" />
+        <SkeletonBar className="mt-1.5 h-2 w-56" />
+      </>
+    );
+  }
   return (
     <>
       <SkeletonBar className="w-20" />
@@ -168,9 +250,11 @@ export function ExecutionRowSkeleton() {
 const WorkflowKey = memo(function WorkflowKey({
   workflowKey,
   tooltipShown,
+  className,
 }: {
   workflowKey: string;
   tooltipShown: boolean;
+  className: string;
 }) {
   return (
     <Tooltip
@@ -181,7 +265,9 @@ const WorkflowKey = memo(function WorkflowKey({
       shown={tooltipShown}
       onlyWhenTruncated
     >
-      <div className="truncate font-mono text-base font-medium text-cmd-fg">{workflowKey}</div>
+      <div className={cn('font-mono text-base font-medium text-cmd-fg', className)}>
+        {workflowKey}
+      </div>
     </Tooltip>
   );
 });
@@ -191,37 +277,42 @@ const StartedCell = memo(function StartedCell({
   now,
   active,
   tooltipShown,
+  stacked,
 }: {
   execution: ExecutionSummary;
   now: number;
   active: boolean;
   tooltipShown: boolean;
+  stacked: boolean;
 }) {
   const waiting = waitingOf(execution, now);
   const exact = exactMomentOf(execution, waiting);
   return (
     <Tooltip
       content={exact && <ExactTime {...exact} />}
-      side="bottom"
+      side={stacked ? 'top' : 'bottom'}
       align="start"
       offset={TOOLTIP_OFFSET_PX}
       shown={tooltipShown}
     >
       <div
         className={cn(
-          'flex min-w-0 flex-col justify-center self-stretch font-mono text-xs tabular-nums',
+          'flex min-w-0 font-mono text-xs tabular-nums',
+          stacked ? 'ml-auto whitespace-nowrap' : 'flex-col justify-center self-stretch',
           waiting?.kind === 'queued' && waiting.late ? 'text-run-waiting' : 'text-cmd-fg-dim',
         )}
       >
         {waiting?.kind === 'suspended' ? (
           <>
-            <div>suspended</div>
+            <div className="shrink-0">suspended</div>
             <div
               className={cn(
-                'mt-0.5 truncate',
+                'truncate',
+                !stacked && 'mt-0.5',
                 waiting.late ? 'text-run-waiting' : secondaryText(active),
               )}
             >
+              {stacked && <span className="mx-1.5 text-cmd-line-strong">-</span>}
               {waiting.text}
             </div>
           </>

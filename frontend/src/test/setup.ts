@@ -1,12 +1,15 @@
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
+import { matchMediaAtWindowWidth, resetWindowWidth } from './windowWidth';
+
 letTestingLibraryMoveFakeTimers();
 fillJsdomGaps();
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  resetWindowWidth();
 });
 
 function letTestingLibraryMoveFakeTimers() {
@@ -23,4 +26,5 @@ function fillJsdomGaps() {
   }
   Object.assign(globalThis, { ResizeObserver: ResizeObserverThatNeverReports });
   Element.prototype.scrollIntoView = () => {};
+  Object.assign(window, { matchMedia: matchMediaAtWindowWidth });
 }
