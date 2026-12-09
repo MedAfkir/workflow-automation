@@ -1,8 +1,11 @@
 import { screen } from '@testing-library/react';
 
+import type { ApiRequest } from '@/test/fakeApi';
+
 import type { ExecutionDetailWire, ExecutionSummaryWire } from './api';
 
 const EXECUTION_PAGE = /^\/executions\/([^/]+)$/;
+const LIST_PATH = '/api/v1/executions';
 
 export function anExecution(overrides: Partial<ExecutionSummaryWire> = {}): ExecutionSummaryWire {
   return {
@@ -35,6 +38,16 @@ export function anExecutionDetail(
     },
     taskRuns: [],
   };
+}
+
+export function listRequestsParams(requests: ApiRequest[]): Record<string, string[]>[] {
+  return requests
+    .filter((request) => request.url.pathname === LIST_PATH)
+    .map(({ url }) => {
+      const params: Record<string, string[]> = {};
+      url.searchParams.forEach((value, key) => (params[key] ??= []).push(value));
+      return params;
+    });
 }
 
 export function listedExecutionIds(): string[] {

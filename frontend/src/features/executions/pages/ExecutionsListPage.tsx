@@ -1,8 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 
+import { parseListFilter } from '@/features/executions/lib/listFilter';
+import { EXECUTION_STATES } from '@/features/executions/lib/state';
 import { listTabTitle } from '@/features/executions/lib/tabTitle';
 import { errorMessage } from '@/shared/api/client';
-import { compileMatcher, type FilterSchema } from '@/shared/filter/filterQuery';
+import type { FilterSchema } from '@/shared/filter/filterQuery';
 import { useDocumentTitle } from '@/shared/hooks/useDocumentTitle';
 import { useHotkeys } from '@/shared/hooks/useHotkeys';
 import { PageHeader } from '@/shared/ui/PageHeader';
@@ -23,7 +25,7 @@ const EXEC_FILTER_SCHEMA: FilterSchema<ExecutionSummary> = {
       label: 'State',
       description: 'Run status',
       match: 'enum',
-      values: ['CREATED', 'RUNNING', 'SUCCESS', 'FAILED', 'KILLED'],
+      values: EXECUTION_STATES,
       get: (e) => e.state,
     },
     {
@@ -60,6 +62,8 @@ const EXEC_FILTER_SCHEMA: FilterSchema<ExecutionSummary> = {
   text: (e) => [e.workflowKey, e.workflowNamespace, e.id],
 };
 
+const LIST_LIMIT = 50;
+
 export function ExecutionsListPage() {
   const [query, setQuery] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
@@ -68,14 +72,13 @@ export function ExecutionsListPage() {
     setSubmittedQuery(value);
   };
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const { data, isLoading, isError, error, freshness } = useExecutionsList({ limit: 50 });
+  const { data, isLoading, isError, error, freshness } = useExecutionsList({
+    ...parseListFilter(submittedQuery),
+    limit: LIST_LIMIT,
+  });
+  const executions = data ?? [];
 
-  const filtered = useMemo(() => {
-    const match = compileMatcher(submittedQuery, EXEC_FILTER_SCHEMA);
-    return (data ?? []).filter(match);
-  }, [data, submittedQuery]);
-
-  useDocumentTitle(listTabTitle(filtered));
+  useDocumentTitle(listTabTitle(executions));
   useHotkeys({ '/': () => searchInputRef.current?.focus() });
 
   return (
@@ -87,9 +90,9 @@ export function ExecutionsListPage() {
         onQueryChange={setQuery}
         onQuerySubmit={submitQuery}
         schema={EXEC_FILTER_SCHEMA}
-        items={data ?? []}
-        totalCount={data?.length ?? 0}
-        filteredCount={filtered.length}
+        items={executions}
+        resultCount={data?.length}
+        resultLimit={LIST_LIMIT}
         freshness={freshness}
         searchInputRef={searchInputRef}
       />
@@ -106,8 +109,7 @@ export function ExecutionsListPage() {
         </TableSkeleton>
       ) : (
         <ExecutionsTable
-          executions={filtered}
-          hasAnyExecutions={(data?.length ?? 0) > 0}
+          executions={executions}
           isFiltered={submittedQuery.trim() !== ''}
           onClearFilters={() => submitQuery('')}
         />
