@@ -28,6 +28,9 @@ async function renderGreetAndSync() {
     aWorkflow({ id: 'wf-sync', key: 'sync' }),
   ]);
   const view = renderApp('/workflows');
+  // A file's first role query is slow: run it on the field, already on screen, so that it does
+  // not use up the list's one-second wait.
+  const field = await screen.findByRole('combobox', { name: 'Filter workflows' });
   await waitFor(() => expect(listedWorkflowIds()).toEqual(['wf-greet', 'wf-sync']));
-  return { ...view, field: screen.getByRole('combobox', { name: 'Filter workflows' }) };
+  return { ...view, field };
 }
