@@ -17,6 +17,7 @@ import com.afkir.workflow.domain.workflow.Workflow;
 import com.afkir.workflow.domain.workflow.WorkflowDefinition;
 import com.afkir.workflow.domain.workflow.WorkflowRevision;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,7 +75,13 @@ public final class ExecutionMapper {
                 e.startedAt(),
                 e.endedAt(),
                 e.createdAt(),
-                failureCauseOf(e));
+                failureCauseOf(e),
+                resumesAtOf(e));
+    }
+
+    /** Only a Suspended execution is due to resume: one that resumed keeps its past wait-until time. */
+    private static Instant resumesAtOf(Execution e) {
+        return e.state() == ExecutionState.CREATED ? e.waitUntil() : null;
     }
 
     private static FailureCauseResponse failureCauseOf(Execution e) {

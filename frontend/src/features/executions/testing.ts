@@ -22,6 +22,7 @@ export function anExecution(overrides: Partial<ExecutionSummaryWire> = {}): Exec
     endedAt: '2026-12-08T12:00:05Z',
     createdAt: '2026-12-08T12:00:00Z',
     failureCause: null,
+    resumesAt: null,
     ...overrides,
   };
 }
