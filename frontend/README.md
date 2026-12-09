@@ -86,9 +86,12 @@ test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
 ```
 
 - `renderApp(url)` (`src/test/renderApp.tsx`) renders the app's routes at `url`, sidebar
-  included, in a memory router with a fresh query client configured like the app's and a fresh
-  backend status. It returns Testing Library's render result plus `user`, a user-event instance
-  for clicks and typing.
+  included, with a fresh query client configured like the app's and a fresh backend status. It
+  returns Testing Library's render result plus `user`, a user-event instance for clicks and
+  typing.
+- The app runs on jsdom's browser history, as it runs on the browser's: `location` holds the
+  address, `history.length` counts the history steps, and `history.back()` is the Back button.
+  The history is shared by the tests of one file, so count steps from the test's start.
 - `fakeApi()` (`src/test/fakeApi.ts`) replaces `fetch` for one test. `api.get(path, handler)`
   answers every GET on `path`, whatever its query string; calling it again for the same path
   changes the next answers. The handler receives `{ method, url }` and:
