@@ -12,7 +12,7 @@ export function TableHeader<C extends string>({ grid, columns, afterLabel }: Tab
   return (
     <div
       className={cn(
-        'sticky top-0 z-10 grid items-center gap-4 border-b border-cmd-line-strong bg-cmd-raised px-6 py-2',
+        'sticky top-0 z-10 grid items-center gap-x-4 border-b border-cmd-line-strong bg-cmd-raised px-6 py-2',
         'font-mono text-xs uppercase tracking-[0.12em] text-cmd-fg-mute',
         grid,
       )}
@@ -47,7 +47,7 @@ export function SkeletonRows({ grid, rows, children }: SkeletonRowsProps) {
       {Array.from({ length: rows }, (_, i) => (
         <div
           key={i}
-          className={cn('grid items-center gap-4 border-b border-cmd-line px-6 py-2.5', grid)}
+          className={cn('grid items-center gap-x-4 border-b border-cmd-line px-6 py-2.5', grid)}
         >
           {children}
           <span />

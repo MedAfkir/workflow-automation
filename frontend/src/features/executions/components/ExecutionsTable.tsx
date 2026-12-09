@@ -1,14 +1,16 @@
 import { Terminal } from 'lucide-react';
 
+import { useMediaQuery } from '@/shared/hooks/useMediaQuery';
 import { useRovingFocus } from '@/shared/hooks/useRovingFocus';
 import { cn } from '@/shared/lib/cn';
+import { PHONE_WINDOW } from '@/shared/lib/windowWidth';
 import { CommandHint, EmptyState, NoMatches } from '@/shared/ui/States';
-import { TableHeader } from '@/shared/ui/Table';
+import { TableHeader, TableSkeleton } from '@/shared/ui/Table';
 
 import { useRowsHeldUnderPointer } from '../hooks/useRowsHeldUnderPointer';
 import type { ExecutionSummary } from '../types';
-import { ExecutionRow } from './ExecutionRow';
-import { EXECUTION_COLUMNS, ROW_GRID } from './grid';
+import { ExecutionRow, ExecutionRowSkeleton } from './ExecutionRow';
+import { EXECUTION_COLUMNS, ROW_GRID, STACKED_COLUMNS, STACKED_GRID } from './grid';
 import { NewExecutionsPill } from './NewExecutionsPill';
 
 interface ExecutionsTableProps {
@@ -24,8 +26,10 @@ export function ExecutionsTable({
   isFiltered,
   onClearFilters,
 }: ExecutionsTableProps) {
+  const stacked = useMediaQuery(PHONE_WINDOW);
   const held = useRowsHeldUnderPointer(executions);
   const roving = useRovingFocus<HTMLAnchorElement>(held.rows.map((e) => e.id));
+  const pill = <NewExecutionsPill count={held.newCount} limit={resultLimit} />;
 
   if (held.rows.length === 0) {
     return isFiltered ? (
@@ -49,11 +53,11 @@ export function ExecutionsTable({
       onPointerLeave={held.release}
       aria-label="Executions"
     >
-      <TableHeader
-        grid={ROW_GRID}
-        columns={EXECUTION_COLUMNS}
-        afterLabel={{ Workflow: <NewExecutionsPill count={held.newCount} limit={resultLimit} /> }}
-      />
+      {stacked ? (
+        <TableHeader grid={STACKED_GRID} columns={STACKED_COLUMNS} afterLabel={{ Status: pill }} />
+      ) : (
+        <TableHeader grid={ROW_GRID} columns={EXECUTION_COLUMNS} afterLabel={{ Workflow: pill }} />
+      )}
       <div>
         {held.rows.map((e) => {
           const left = held.leftTheList(e.id);
@@ -66,6 +70,7 @@ export function ExecutionsTable({
             >
               <ExecutionRow
                 execution={e}
+                stacked={stacked}
                 active={e.id === roving.activeId}
                 {...roving.itemProps(e.id)}
               />
@@ -74,5 +79,18 @@ export function ExecutionsTable({
         })}
       </div>
     </div>
+  );
+}
+
+export function ExecutionsTableSkeleton() {
+  const stacked = useMediaQuery(PHONE_WINDOW);
+  return (
+    <TableSkeleton
+      grid={stacked ? STACKED_GRID : ROW_GRID}
+      columns={stacked ? STACKED_COLUMNS : EXECUTION_COLUMNS}
+      rows={8}
+    >
+      <ExecutionRowSkeleton stacked={stacked} />
+    </TableSkeleton>
   );
 }

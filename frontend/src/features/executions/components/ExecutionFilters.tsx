@@ -72,7 +72,7 @@ export function ExecutionFilters({
         ariaLabel="Filter executions"
         placeholder="Filter - try state:running or workflow:greet"
       />
-      <div className="ml-auto flex items-center gap-3">
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
         {resultCount !== undefined && <HistoryCount count={resultCount} limit={resultLimit} />}
         {freshness && <FreshnessIndicator freshness={freshness} />}
       </div>

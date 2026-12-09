@@ -1,12 +1,15 @@
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
+import { matchMediaAtWindowWidth, resetWindowWidth } from './windowWidth';
+
 letTestingLibraryMoveFakeTimers();
 fillJsdomGaps();
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  resetWindowWidth();
 });
 
 function letTestingLibraryMoveFakeTimers() {
@@ -22,4 +25,5 @@ function fillJsdomGaps() {
     disconnect() {}
   }
   Object.assign(globalThis, { ResizeObserver: ResizeObserverThatNeverReports });
+  Object.assign(window, { matchMedia: matchMediaAtWindowWidth });
 }

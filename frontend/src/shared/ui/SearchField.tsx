@@ -44,7 +44,7 @@ export function SearchField({
         }}
         placeholder={placeholder}
         aria-label={ariaLabel}
-        className="min-w-0 flex-1 bg-transparent font-mono text-sm text-cmd-fg outline-none placeholder:text-cmd-fg-mute"
+        className="min-w-0 flex-1 bg-transparent font-mono text-sm text-cmd-fg outline-none placeholder:text-cmd-fg-mute touch:text-xl"
       />
       {value ? (
         <button
