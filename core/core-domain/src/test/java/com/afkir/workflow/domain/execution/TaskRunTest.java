@@ -3,10 +3,14 @@ package com.afkir.workflow.domain.execution;
 import com.afkir.workflow.domain.task.TaskId;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 import static org.assertj.core.api.Assertions.tuple;
 
 class TaskRunTest {
@@ -68,6 +72,30 @@ class TaskRunTest {
     void shouldTellACancelledTaskRunFromOneThatFailed() {
         assertThat(newTaskRun().started().cancelled("Cancelled: Task broken failed: it broke").isCancelled()).isTrue();
         assertThat(newTaskRun().started().failed("BOOM", "it broke").isCancelled()).isFalse();
+    }
+
+    @Test
+    void shouldKeepANullValueInTheInputsAndOutputsOfASavedTaskRunAndItsAttempts() {
+        var at = Instant.parse("2026-12-05T12:00:00Z");
+        var inputs = new LinkedHashMap<String, Object>();
+        inputs.put("url", "https://a");
+        inputs.put("body", null);
+        var outputs = new LinkedHashMap<String, Object>();
+        outputs.put("status", 204);
+        outputs.put("body", null);
+
+        var saved = new TaskRun(UUID.randomUUID(), ExecutionId.generate(), new TaskId("call"), "test.Http",
+                null, null, null, null,
+                1, TaskRunState.SUCCESS,
+                inputs, outputs, null, null,
+                at, at, at,
+                List.of(new Attempt(1, AttemptState.SUCCESS, inputs, outputs, null, null, null, at, at)));
+
+        assertThat(saved.inputs()).containsExactly(entry("url", "https://a"), entry("body", null));
+        assertThat(saved.outputs()).containsExactly(entry("status", 204), entry("body", null));
+        var attempt = saved.attempts().getFirst();
+        assertThat(attempt.inputs()).containsExactly(entry("url", "https://a"), entry("body", null));
+        assertThat(attempt.outputs()).containsExactly(entry("status", 204), entry("body", null));
     }
 
     private static TaskRun newTaskRun() {

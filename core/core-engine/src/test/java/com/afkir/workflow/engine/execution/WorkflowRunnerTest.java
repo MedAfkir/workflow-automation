@@ -26,6 +26,7 @@ import com.afkir.workflow.engine.execution.TestPlugins.CrashesOnRetryPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.FailingPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.FailsWhenReleasedPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.FlakyPlugin;
+import com.afkir.workflow.engine.execution.TestPlugins.NoContentPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.SlowSucceedPlugin;
 import com.afkir.workflow.engine.execution.TestPlugins.ThrowingPlugin;
 import com.afkir.workflow.engine.plugin.PluginRegistry;
@@ -40,6 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -66,6 +68,7 @@ class WorkflowRunnerTest {
     private static final String FAILING = "test.FailingPlugin";
     private static final String BLOCKING = "test.BlocksUntilInterruptedPlugin";
     private static final String FAILS_WHEN_RELEASED = "test.FailsWhenReleasedPlugin";
+    private static final String NO_CONTENT = "test.NoContentPlugin";
     private static final String FOR_EACH = "io.workflowplatform.builtin.ForEach";
     private static final String WAIT = "io.workflowplatform.builtin.Wait";
 
@@ -83,7 +86,7 @@ class WorkflowRunnerTest {
         var renderer = new IdentityRenderer();
         var registry = new PluginRegistry(
                 List.of(new Log(), slow, new FailingPlugin(), new ThrowingPlugin(), new FlakyPlugin(1),
-                        new CrashesOnRetryPlugin(), blocking, failsWhenReleased),
+                        new CrashesOnRetryPlugin(), blocking, failsWhenReleased, new NoContentPlugin()),
                 List.of(new ForEach(), new Wait()));
         var taskExecutor = new TaskExecutor(registry, mapper, renderer,
                 ns -> RunContextImpl.noopSecrets(), event -> { });
@@ -454,6 +457,27 @@ class WorkflowRunnerTest {
                         tuple("item", 1, TaskRunState.FAILED),
                         tuple("after_item", 1, TaskRunState.SKIPPED));
         assertThat(taskRuns.onlyRun("after_loop").state()).isEqualTo(TaskRunState.SKIPPED);
+    }
+
+    @Test
+    void shouldKeepANullOutputFieldWhenTheTaskSucceeds() {
+        var noContent = new LinkedHashMap<String, Object>();
+        noContent.put("status", 204);
+        noContent.put("body", null);
+
+        var execution = run(revision(
+                task("call", NO_CONTENT, Map.of()),
+                dependingOn(sleeping("after_call", 10), "call")));
+
+        assertThat(execution.state()).isEqualTo(ExecutionState.SUCCESS);
+        var call = taskRuns.onlyRun("call");
+        assertThat(call.state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(call.outputs()).isEqualTo(noContent);
+        assertThat(call.attempts())
+                .extracting(Attempt::state, Attempt::outputs)
+                .containsExactly(tuple(AttemptState.SUCCESS, noContent));
+        assertThat(taskRuns.onlyRun("after_call").state()).isEqualTo(TaskRunState.SUCCESS);
+        assertThat(execution.outputs()).containsEntry("call", noContent);
     }
 
     private Execution run(WorkflowRevision revision) {

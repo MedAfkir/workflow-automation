@@ -1,5 +1,6 @@
 package com.afkir.workflow.engine.execution;
 
+import com.afkir.workflow.domain.execution.NullableMaps;
 import com.afkir.workflow.domain.execution.TaskRun;
 
 import java.time.Instant;
@@ -17,8 +18,8 @@ public sealed interface Outcome {
     record Succeeded(Map<String, Object> outputs, Map<String, Object> resolvedInputs)
             implements Outcome {
         public Succeeded {
-            outputs = outputs == null ? Map.of() : Map.copyOf(outputs);
-            resolvedInputs = resolvedInputs == null ? Map.of() : Map.copyOf(resolvedInputs);
+            outputs = NullableMaps.copyOf(outputs);
+            resolvedInputs = NullableMaps.copyOf(resolvedInputs);
         }
     }
 
@@ -29,7 +30,7 @@ public sealed interface Outcome {
     record Failed(String code, String message, Map<String, Object> resolvedInputs, boolean retryable)
             implements Outcome {
         public Failed {
-            resolvedInputs = resolvedInputs == null ? Map.of() : Map.copyOf(resolvedInputs);
+            resolvedInputs = NullableMaps.copyOf(resolvedInputs);
         }
     }
 
