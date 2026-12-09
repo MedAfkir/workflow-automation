@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { BrowserRouter } from 'react-router-dom';
 import { vi } from 'vitest';
 
 import { App } from '@/app/App';
@@ -10,12 +10,13 @@ import { useBackendStatus } from '@/shared/api/backendStatus';
 
 export function renderApp(url: string) {
   useBackendStatus.setState(useBackendStatus.getInitialState(), true);
+  window.history.replaceState(null, '', url);
   const user = userEvent.setup({ advanceTimers: advanceFakeTimers });
   const view = render(
     <QueryClientProvider client={createQueryClient()}>
-      <MemoryRouter initialEntries={[url]}>
+      <BrowserRouter>
         <App />
-      </MemoryRouter>
+      </BrowserRouter>
     </QueryClientProvider>,
   );
   return { user, ...view };

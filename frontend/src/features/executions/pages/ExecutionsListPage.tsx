@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 
-import { parseListFilter } from '@/features/executions/lib/listFilter';
+import {
+  addressSearch,
+  fieldTextFromAddress,
+  parseListFilter,
+} from '@/features/executions/lib/listFilter';
 import { EXECUTION_STATES } from '@/features/executions/lib/state';
 import { listTabTitle } from '@/features/executions/lib/tabTitle';
 import { useBackendStatus } from '@/shared/api/backendStatus';
@@ -68,12 +73,7 @@ const EXEC_FILTER_SCHEMA: FilterSchema<ExecutionSummary> = {
 const LIST_LIMIT = 50;
 
 export function ExecutionsListPage() {
-  const [query, setQuery] = useState('');
-  const [submittedQuery, setSubmittedQuery] = useState('');
-  const submitQuery = (value: string) => {
-    setQuery(value);
-    setSubmittedQuery(value);
-  };
+  const { query, setQuery, submittedQuery, submitQuery } = useFilterInTheAddress();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { data, isLoading, isError, isFetching, error, freshness, refetch } = useExecutionsList({
     ...parseListFilter(submittedQuery),
@@ -129,6 +129,29 @@ export function ExecutionsListPage() {
       )}
     </div>
   );
+}
+
+function useFilterInTheAddress() {
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  const submittedQuery = fieldTextFromAddress(search);
+  const [query, setQuery] = useState(submittedQuery);
+  const [followedQuery, setFollowedQuery] = useState(submittedQuery);
+  // After a submit the field keeps the text as typed; Back, Forward or a link replace it.
+  if (submittedQuery !== followedQuery) {
+    setFollowedQuery(submittedQuery);
+    if (addressOf(query) !== addressOf(submittedQuery)) setQuery(submittedQuery);
+  }
+  const submitQuery = (value: string) => {
+    setQuery(value);
+    const address = addressOf(value);
+    if (address !== addressOf(submittedQuery)) navigate({ search: address });
+  };
+  return { query, setQuery, submittedQuery, submitQuery };
+}
+
+function addressOf(fieldText: string) {
+  return addressSearch(parseListFilter(fieldText));
 }
 
 function useErrorKeptWhileRetrying(error: Error | null) {
