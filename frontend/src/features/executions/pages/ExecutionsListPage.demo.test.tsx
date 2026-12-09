@@ -19,9 +19,12 @@ test.each([
   ['TwoKeys', 'state:FAILED workflow:nightly', ['exec-003']],
 ])('shouldFilterTheMockExecutionsBy%s', async (_, filter, expected) => {
   const { user } = renderApp('/executions');
+  // A file's first role query is slow: run it on the field, already on screen, so that it does
+  // not use up the list's one-second wait.
+  const field = await screen.findByRole('combobox', { name: 'Filter executions' });
   await waitFor(() => expect(listedExecutionIds()).toHaveLength(mockExecutions.length));
 
-  await user.type(screen.getByRole('combobox', { name: 'Filter executions' }), `${filter}{Enter}`);
+  await user.type(field, `${filter}{Enter}`);
 
   await waitFor(() => expect(listedExecutionIds()).toEqual(expected));
 });
