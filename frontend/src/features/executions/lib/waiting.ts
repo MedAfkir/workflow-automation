@@ -15,6 +15,7 @@ export interface Waiting {
 export function waitingOf(execution: ExecutionSummary, now: number): Waiting | null {
   if (execution.state !== 'CREATED') return null;
   if (execution.resumesAt) return suspended(new Date(execution.resumesAt), now);
+  if (execution.startedAt) return null;
   const waited = Math.max(0, now - new Date(execution.createdAt).getTime());
   return { kind: 'queued', text: `queued ${formatWaited(waited)}`, late: waited > LATE_AFTER_MS };
 }

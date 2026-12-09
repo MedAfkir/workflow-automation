@@ -64,6 +64,24 @@ test('shouldNameTheDayOfAResumeTimeWithinSixDaysAndTheDateBeyond', async () => {
   ]);
 });
 
+test('shouldShowTheStartTimeRatherThanQueuedWhenACreatedExecutionHasAlreadyStarted', async () => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 8, 14, 0, 0) });
+  const api = fakeApi();
+  api.get(EXECUTIONS, () => [
+    anExecution({
+      state: 'CREATED',
+      createdAt: december(8, 13, 40),
+      startedAt: december(8, 13, 48),
+      endedAt: null,
+    }),
+  ]);
+  await openTheList();
+
+  const row = screen.getByRole('link', { name: /started 12m ago/ });
+  expect(cell(row, 'Started').textContent).toBe('12m ago');
+  expect(isAmber(cell(row, 'Started'))).toBe(false);
+});
+
 function aQueuedExecution(overrides: Parameters<typeof anExecution>[0]) {
   return anExecution({ state: 'CREATED', startedAt: null, endedAt: null, ...overrides });
 }
