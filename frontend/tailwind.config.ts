@@ -32,6 +32,7 @@ const config: Config = {
           'accent-dim': token('cmd-accent-dim'),
           'fail-wash': token('cmd-fail-wash'),
           'fail-wash-hover': token('cmd-fail-wash-hover'),
+          'fail-wash-sel': token('cmd-fail-wash-sel'),
         },
         run: {
           created: token('run-created'),
@@ -40,7 +41,9 @@ const config: Config = {
           waiting: token('run-waiting'),
           success: token('run-success'),
           failed: token('run-failed'),
+          'failed-strong': token('run-failed-strong'),
           killed: token('run-killed'),
+          'killed-strong': token('run-killed-strong'),
           skipped: token('run-skipped'),
         },
       },
