@@ -1,14 +1,21 @@
 import { ChevronRight } from 'lucide-react';
-import { forwardRef, useEffect, useRef, useState } from 'react';
+import { forwardRef, type KeyboardEvent, memo, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { isExecutionLive } from '@/features/executions/lib/state';
-import { waitingOf } from '@/features/executions/lib/waiting';
+import { type Waiting, waitingOf } from '@/features/executions/lib/waiting';
 import type { ExecutionSummary } from '@/features/executions/types';
 import { onEverySecond } from '@/shared/lib/clock';
 import { cn } from '@/shared/lib/cn';
-import { formatDuration, relativeTime, shortId } from '@/shared/lib/format';
+import {
+  exactTimeParts,
+  formatDuration,
+  formatExactTime,
+  relativeTime,
+  shortId,
+} from '@/shared/lib/format';
 import { SkeletonBar } from '@/shared/ui/Table';
+import { Tooltip, TOOLTIP_DELAY_MS } from '@/shared/ui/Tooltip';
 
 import { ROW_GRID } from './grid';
 import { StatusBadge } from './StatusBadge';
@@ -20,11 +27,16 @@ interface ExecutionRowProps {
   onFocus: () => void;
 }
 
+const ROW_PADDING_Y_PX = 10;
+const TOOLTIP_OFFSET_PX = ROW_PADDING_Y_PX + 2;
+
 export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(function ExecutionRow(
   { execution, active, tabIndex, onFocus },
   ref,
 ) {
   const now = useNow(execution);
+  const tooltips = useTooltipsOnFocus();
+  const exactId = useId();
   const duration =
     execution.startedAt &&
     formatDuration(
@@ -43,14 +55,21 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
   const causeLabel = cause
     ? `, ${cause.taskId} attempt ${cause.attempt} of ${cause.maxAttempts}`
     : '';
+  const exact = exactMomentOf(execution, waiting);
 
   return (
     <Link
       ref={ref}
       to={`/executions/${execution.id}`}
       tabIndex={tabIndex}
-      onFocus={onFocus}
+      onFocus={() => {
+        onFocus();
+        tooltips.onFocus();
+      }}
+      onBlur={tooltips.onBlur}
+      onKeyDown={tooltips.onKeyDown}
       aria-label={`${execution.workflowKey}, ${execution.state.toLowerCase()}${causeLabel}, ${when}`}
+      aria-describedby={exact ? exactId : undefined}
       className={cn(
         'group grid items-center gap-4 px-6 py-2.5',
         ROW_GRID,
@@ -76,9 +95,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       </div>
 
       <div className="min-w-0">
-        <div className="truncate font-mono text-base font-medium text-cmd-fg">
-          {execution.workflowKey}
-        </div>
+        <WorkflowKey workflowKey={execution.workflowKey} tooltipShown={tooltips.shown} />
         <div className="mt-0.5 truncate font-mono text-xs text-cmd-fg-mute group-hover:text-cmd-fg-dim">
           {execution.workflowNamespace}
           <span className="mx-1.5 text-cmd-line-strong">-</span>
@@ -100,29 +117,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         </div>
       </div>
 
-      <div
-        className={cn(
-          'min-w-0 font-mono text-xs tabular-nums',
-          waiting?.kind === 'queued' && waiting.late ? 'text-run-waiting' : 'text-cmd-fg-dim',
-        )}
-        title={execution.startedAt ?? undefined}
-      >
-        {waiting?.kind === 'suspended' ? (
-          <>
-            <div>suspended</div>
-            <div
-              className={cn(
-                'mt-0.5 truncate',
-                waiting.late ? 'text-run-waiting' : 'text-cmd-fg-mute group-hover:text-cmd-fg-dim',
-              )}
-            >
-              {waiting.text}
-            </div>
-          </>
-        ) : (
-          (waiting?.text ?? started)
-        )}
-      </div>
+      <StartedCell execution={execution} now={now} tooltipShown={tooltips.shown} />
 
       <div className="font-mono text-xs tabular-nums text-cmd-fg-dim">{duration ?? '-'}</div>
 
@@ -133,6 +128,13 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         )}
         aria-hidden
       />
+
+      {exact && (
+        <span id={exactId} className="sr-only">
+          {exact.lead && `${exact.lead} `}
+          {formatExactTime(exact.at)}
+        </span>
+      )}
     </Link>
   );
 });
@@ -149,6 +151,112 @@ export function ExecutionRowSkeleton() {
       <SkeletonBar className="w-10" />
     </>
   );
+}
+
+const WorkflowKey = memo(function WorkflowKey({
+  workflowKey,
+  tooltipShown,
+}: {
+  workflowKey: string;
+  tooltipShown: boolean;
+}) {
+  return (
+    <Tooltip
+      content={workflowKey}
+      side="top"
+      align="start"
+      offset={TOOLTIP_OFFSET_PX}
+      shown={tooltipShown}
+      onlyWhenTruncated
+    >
+      <div className="truncate font-mono text-base font-medium text-cmd-fg">{workflowKey}</div>
+    </Tooltip>
+  );
+});
+
+const StartedCell = memo(function StartedCell({
+  execution,
+  now,
+  tooltipShown,
+}: {
+  execution: ExecutionSummary;
+  now: number;
+  tooltipShown: boolean;
+}) {
+  const waiting = waitingOf(execution, now);
+  const exact = exactMomentOf(execution, waiting);
+  return (
+    <Tooltip
+      content={exact && <ExactTime {...exact} />}
+      side="bottom"
+      align="start"
+      offset={TOOLTIP_OFFSET_PX}
+      shown={tooltipShown}
+    >
+      <div
+        className={cn(
+          'flex min-w-0 flex-col justify-center self-stretch font-mono text-xs tabular-nums',
+          waiting?.kind === 'queued' && waiting.late ? 'text-run-waiting' : 'text-cmd-fg-dim',
+        )}
+      >
+        {waiting?.kind === 'suspended' ? (
+          <>
+            <div>suspended</div>
+            <div
+              className={cn(
+                'mt-0.5 truncate',
+                waiting.late ? 'text-run-waiting' : 'text-cmd-fg-mute group-hover:text-cmd-fg-dim',
+              )}
+            >
+              {waiting.text}
+            </div>
+          </>
+        ) : (
+          (waiting?.text ?? relativeTime(execution.startedAt, now))
+        )}
+      </div>
+    </Tooltip>
+  );
+});
+
+interface ExactMoment {
+  lead?: string;
+  at: string;
+}
+
+function exactMomentOf(execution: ExecutionSummary, waiting: Waiting | null): ExactMoment | null {
+  return waiting?.exact ?? (execution.startedAt ? { at: execution.startedAt } : null);
+}
+
+function ExactTime({ lead, at }: ExactMoment) {
+  const { local, utc } = exactTimeParts(at);
+  return (
+    <>
+      {lead && `${lead} `}
+      {local} <span className="text-cmd-fg-dim">{utc}</span>
+    </>
+  );
+}
+
+function useTooltipsOnFocus() {
+  const [shown, setShown] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const hide = () => {
+    clearTimeout(timer.current);
+    setShown(false);
+  };
+  return {
+    shown,
+    onFocus: () => {
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setShown(true), TOOLTIP_DELAY_MS);
+    },
+    onBlur: hide,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === 'Escape') hide();
+    },
+  };
 }
 
 function useNow({ state, startedAt }: ExecutionSummary): number {

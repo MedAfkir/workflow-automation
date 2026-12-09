@@ -1,29 +1,36 @@
 import type { ExecutionSummary } from '@/features/executions/types';
+import { MONTHS, WEEKDAYS } from '@/shared/lib/format';
 
 const LATE_AFTER_MS = 2 * 60_000;
 const DAY_MS = 86_400_000;
 const NAMED_DAYS_AROUND_TODAY = 6;
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export interface Waiting {
   kind: 'queued' | 'suspended';
   text: string;
   late: boolean;
+  exact: { lead: string; at: string };
 }
 
 export function waitingOf(execution: ExecutionSummary, now: number): Waiting | null {
   if (execution.state !== 'CREATED') return null;
-  if (execution.resumesAt) return suspended(new Date(execution.resumesAt), now);
+  if (execution.resumesAt) return suspended(execution.resumesAt, now);
   if (execution.startedAt) return null;
   const waited = Math.max(0, now - new Date(execution.createdAt).getTime());
-  return { kind: 'queued', text: `queued ${formatWaited(waited)}`, late: waited > LATE_AFTER_MS };
+  return {
+    kind: 'queued',
+    text: `queued ${formatWaited(waited)}`,
+    late: waited > LATE_AFTER_MS,
+    exact: { lead: 'queued since', at: execution.createdAt },
+  };
 }
 
-function suspended(resumesAt: Date, now: number): Waiting {
-  const late = now - resumesAt.getTime() > LATE_AFTER_MS;
-  const when = formatDayAndTime(resumesAt, new Date(now));
-  return { kind: 'suspended', text: late ? `overdue since ${when}` : `resumes ${when}`, late };
+function suspended(resumesAt: string, now: number): Waiting {
+  const at = new Date(resumesAt);
+  const late = now - at.getTime() > LATE_AFTER_MS;
+  const lead = late ? 'overdue since' : 'resumes';
+  const when = formatDayAndTime(at, new Date(now));
+  return { kind: 'suspended', text: `${lead} ${when}`, late, exact: { lead, at: resumesAt } };
 }
 
 function formatWaited(ms: number): string {
