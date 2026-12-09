@@ -28,9 +28,9 @@ test('shouldWriteTheAddressWhenAStatusButtonIsClicked', async () => {
   const { user } = await openTheList('/executions');
   const steps = history.length;
 
-  await user.click(screen.getByRole('button', { name: 'Failed' }));
+  await user.click(screen.getByRole('button', { name: 'Problems' }));
 
-  expect(address()).toBe('/executions?state=FAILED');
+  expect(address()).toBe('/executions?state=FAILED,KILLED');
   expect(history.length).toBe(steps + 1);
 });
 

@@ -7,7 +7,7 @@ import { FilterInput } from '@/shared/filter/FilterInput';
 import {
   compileMatcher,
   type FilterSchema,
-  setSingleValue,
+  setValues,
   valuesForKey,
 } from '@/shared/filter/filterQuery';
 import { useHotkeys } from '@/shared/hooks/useHotkeys';
@@ -82,7 +82,7 @@ export function WorkflowsListPage() {
       ? enabledValues.length === 0
       : enabledValues.length === 1 && enabledValues[0].toLowerCase() === value;
   const selectEnabled = (value: EnabledChip) =>
-    setQuery(setSingleValue(query, 'enabled', value === 'ALL' ? null : value));
+    setQuery(setValues(query, 'enabled', value === 'ALL' ? [] : [value]));
 
   useHotkeys({
     '/': () => searchInputRef.current?.focus(),
