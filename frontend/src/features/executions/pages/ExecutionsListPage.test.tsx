@@ -2,11 +2,114 @@ import { screen, waitFor } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 
-import { anExecution, listedExecutionIds } from '@/features/executions/testing';
+import { anExecution, listedExecutionIds, listRequestsParams } from '@/features/executions/testing';
 import { fakeApi } from '@/test/fakeApi';
 import { renderApp } from '@/test/renderApp';
 
+const GREET_GREEN_AND_SYNC = [
+  anExecution({ id: 'exec-greet', workflowKey: 'greet', state: 'FAILED' }),
+  anExecution({ id: 'exec-green', workflowKey: 'green', state: 'SUCCESS' }),
+  anExecution({ id: 'exec-sync', workflowKey: 'sync', state: 'FAILED' }),
+];
 const EVERY_EXECUTION = ['exec-greet', 'exec-green', 'exec-sync'];
+const NO_MATCHES = 'No runs match these filters';
+
+test('shouldSendEachFilterKeyAndTheFreeTextToTheApi', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => []);
+  const { user } = renderApp('/executions');
+
+  await user.type(
+    await screen.findByRole('combobox', { name: 'Filter executions' }),
+    'state:FAILED state:KILLED workflow:gre namespace:prod trigger:WEBHOOK execution:7f3a sync{Enter}',
+  );
+
+  await waitFor(() =>
+    expect(listRequestsParams(api.requests).at(-1)).toEqual({
+      state: ['FAILED', 'KILLED'],
+      workflow: ['gre'],
+      namespace: ['prod'],
+      trigger: ['WEBHOOK'],
+      execution: ['7f3a'],
+      search: ['sync'],
+      limit: ['50'],
+    }),
+  );
+});
+
+test('shouldSendRepeatedValuesAndSeveralWordsAsTyped', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => []);
+  const { user } = renderApp('/executions');
+
+  await user.type(
+    await screen.findByRole('combobox', { name: 'Filter executions' }),
+    'workflow:greet workflow:sync billing sync{Enter}',
+  );
+
+  await waitFor(() =>
+    expect(listRequestsParams(api.requests).at(-1)).toEqual({
+      workflow: ['greet sync'],
+      search: ['billing sync'],
+      limit: ['50'],
+    }),
+  );
+});
+
+test('shouldListTheRowsTheApiReturnsWithoutFilteringThemAgain', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', ({ url }) =>
+    url.searchParams.has('workflow')
+      ? [anExecution({ id: 'exec-nightly', workflowKey: 'nightly' })]
+      : [anExecution({ id: 'exec-greet', workflowKey: 'greet' })],
+  );
+  const { user } = renderApp('/executions');
+  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-greet']));
+
+  await user.type(
+    screen.getByRole('combobox', { name: 'Filter executions' }),
+    'workflow:greet{Enter}',
+  );
+
+  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-nightly']));
+});
+
+test('shouldSayTheCountCoversAllHistory', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => GREET_GREEN_AND_SYNC);
+
+  renderApp('/executions');
+
+  expect(await screen.findByText('3 executions \u00b7 all history')).toBeDefined();
+});
+
+test('shouldRead50PlusWhenTheApiReturnsAsManyExecutionsAsTheLimit', async () => {
+  const api = fakeApi();
+  api.get('/api/v1/executions', () =>
+    Array.from({ length: 50 }, (_, i) => anExecution({ id: `exec-${i}` })),
+  );
+
+  renderApp('/executions');
+
+  expect(await screen.findByText('50+ executions \u00b7 all history')).toBeDefined();
+});
+
+test('shouldSayNoRunsMatchWhenASubmittedFilterFindsNothing', async () => {
+  const { user, field } = await renderGreetGreenAndSync();
+
+  await user.type(field, 'nightly{Enter}');
+
+  expect(await screen.findByText(NO_MATCHES)).toBeDefined();
+});
+
+test('shouldShowNoMatchesWithoutAskingTheApiWhenAStateIsUnknown', async () => {
+  const { user, field, api } = await renderGreetGreenAndSync();
+
+  await user.type(field, 'state:fail{Enter}');
+
+  expect(await screen.findByText(NO_MATCHES)).toBeDefined();
+  expect(listRequestsParams(api.requests).filter((params) => params.state)).toEqual([]);
+});
 
 test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
   const api = fakeApi();
@@ -30,7 +133,7 @@ test('shouldKeepTheRowsWhileTypingAndApplyTheFilterOnEnter', async () => {
   expect(listedExecutionIds()).toEqual(EVERY_EXECUTION);
 
   await user.keyboard('{Enter}');
-  expect(listedExecutionIds()).toEqual(['exec-sync']);
+  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-sync']));
 });
 
 test('shouldSubmitWithoutTakingASuggestionWhenEnterIsPressedWhileSuggestionsAreShown', async () => {
@@ -45,7 +148,7 @@ test('shouldSubmitWithoutTakingASuggestionWhenEnterIsPressedWhileSuggestionsAreS
 
   expect(field).toHaveProperty('value', 'workflow:gre');
   expect(screen.queryByRole('listbox')).toBeNull();
-  expect(listedExecutionIds()).toEqual(['exec-greet', 'exec-green']);
+  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-greet', 'exec-green']));
 });
 
 test('shouldSubmitWithoutTakingTheSuggestionUnderThePointerWhenEnterIsPressed', async () => {
@@ -81,12 +184,12 @@ test.each([
 ])('shouldShowEveryExecutionAgainWhenTheFilterIsClearedWith%s', async (_, clear) => {
   const { user, field } = await renderGreetGreenAndSync();
   await user.type(field, 'sync{Enter}');
-  expect(listedExecutionIds()).toEqual(['exec-sync']);
+  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-sync']));
 
   await clear(user);
 
   expect(field).toHaveProperty('value', '');
-  expect(listedExecutionIds()).toEqual(EVERY_EXECUTION);
+  await waitFor(() => expect(listedExecutionIds()).toEqual(EVERY_EXECUTION));
 });
 
 test('shouldOpenTheSuggestionsOnTheDownArrowRatherThanOnFocus', async () => {
@@ -106,7 +209,7 @@ test('shouldApplyAStatusButtonAtOnceKeepingTheRestOfTheField', async () => {
   await user.click(screen.getByRole('button', { name: 'Failed' }));
 
   expect(field).toHaveProperty('value', 'workflow:gre state:FAILED');
-  expect(listedExecutionIds()).toEqual(['exec-greet']);
+  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-greet']));
 });
 
 test('shouldCountTheFailedExecutionsOnScreenInTheTabTitle', async () => {
@@ -157,12 +260,14 @@ test('shouldNameTheTaskThatCausedAFailureAndItsAttemptOutOfTheMaximumUnderItsSta
 
 async function renderGreetGreenAndSync() {
   const api = fakeApi();
-  api.get('/api/v1/executions', () => [
-    anExecution({ id: 'exec-greet', workflowKey: 'greet', state: 'FAILED' }),
-    anExecution({ id: 'exec-green', workflowKey: 'green', state: 'SUCCESS' }),
-    anExecution({ id: 'exec-sync', workflowKey: 'sync', state: 'FAILED' }),
-  ]);
+  api.get('/api/v1/executions', ({ url }) => {
+    const states = url.searchParams.getAll('state');
+    const fragment = url.searchParams.get('workflow') ?? url.searchParams.get('search') ?? '';
+    return GREET_GREEN_AND_SYNC.filter(
+      (e) => (states.length === 0 || states.includes(e.state)) && e.workflowKey.includes(fragment),
+    );
+  });
   const view = renderApp('/executions');
   await waitFor(() => expect(listedExecutionIds()).toEqual(EVERY_EXECUTION));
-  return { ...view, field: screen.getByRole('combobox', { name: 'Filter executions' }) };
+  return { ...view, api, field: screen.getByRole('combobox', { name: 'Filter executions' }) };
 }

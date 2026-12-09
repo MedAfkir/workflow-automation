@@ -1,11 +1,28 @@
-import { waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 
 import { listedExecutionIds } from '@/features/executions/testing';
-import { mockExecutions } from '@/mocks/executions';
+import { mockExecution, mockExecutions } from '@/mocks/executions';
 import { renderApp } from '@/test/renderApp';
 
 vi.hoisted(() => vi.stubEnv('VITE_DEMO', 'true'));
+
+test.each([
+  ['States', 'state:FAILED state:killed', ['exec-003', 'exec-005', 'exec-010']],
+  ['Workflow', 'workflow:SYNC', ['exec-002', 'exec-006']],
+  ['Namespace', 'namespace:integ', ['exec-004']],
+  ['Trigger', 'trigger:schedule', ['exec-003', 'exec-006', 'exec-009']],
+  ['Execution', 'execution:7F3A', [mockExecution.id]],
+  ['FreeText', 'sales', ['exec-007']],
+  ['TwoKeys', 'state:FAILED workflow:nightly', ['exec-003']],
+])('shouldFilterTheMockExecutionsBy%s', async (_, filter, expected) => {
+  const { user } = renderApp('/executions');
+  await waitFor(() => expect(listedExecutionIds()).toHaveLength(mockExecutions.length));
+
+  await user.type(screen.getByRole('combobox', { name: 'Filter executions' }), `${filter}{Enter}`);
+
+  await waitFor(() => expect(listedExecutionIds()).toEqual(expected));
+});
 
 test('shouldListExecutionsNewestFirst', async () => {
   renderApp('/executions');

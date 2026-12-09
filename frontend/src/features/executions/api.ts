@@ -1,3 +1,4 @@
+import { isExecutionState } from '@/features/executions/lib/state';
 import { ApiError, apiGet, apiPost } from '@/shared/api/client';
 import { DEMO_MODE } from '@/shared/lib/env';
 
@@ -122,25 +123,53 @@ function adaptDetail(d: ExecutionDetailWire): Execution {
   };
 }
 
-export interface ExecutionsQuery {
+export interface ExecutionsFilter {
+  state?: string[];
+  workflow?: string;
+  namespace?: string;
+  trigger?: string;
+  execution?: string;
+  search?: string;
+}
+
+export interface ExecutionsQuery extends ExecutionsFilter {
   limit?: number;
-  state?: ExecutionState | null;
+}
+
+const TEXT_PARAMS = ['workflow', 'namespace', 'trigger', 'execution', 'search'] as const;
+
+function matchesLikeTheApi(q: ExecutionsFilter): (e: ExecutionSummary) => boolean {
+  const states = (q.state ?? []).map((state) => state.toUpperCase());
+  const contains = (value: string, fragment: string | undefined) =>
+    !fragment || value.toLowerCase().includes(fragment.toLowerCase());
+  return (e) =>
+    (states.length === 0 || states.includes(e.state)) &&
+    (!q.trigger || e.triggerType === q.trigger.toUpperCase()) &&
+    contains(e.workflowKey, q.workflow) &&
+    contains(e.workflowNamespace, q.namespace) &&
+    contains(e.id, q.execution) &&
+    (!q.search || [e.workflowKey, e.workflowNamespace, e.id].some((v) => contains(v, q.search)));
 }
 
 export async function fetchExecutions(
   q: ExecutionsQuery,
   signal?: AbortSignal,
 ): Promise<ExecutionSummary[]> {
+  if (q.state?.some((state) => !isExecutionState(state))) return [];
   if (DEMO_MODE) {
     const { mockExecutions } = await import('@/mocks/executions');
     const matching = mockExecutions
-      .filter((e) => !q.state || e.state === q.state)
+      .filter(matchesLikeTheApi(q))
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return q.limit ? matching.slice(0, q.limit) : matching;
   }
   const params = new URLSearchParams();
+  for (const state of q.state ?? []) params.append('state', state);
+  for (const key of TEXT_PARAMS) {
+    const value = q[key];
+    if (value) params.set(key, value);
+  }
   if (q.limit) params.set('limit', String(q.limit));
-  if (q.state) params.set('state', q.state);
   const path = `/api/v1/executions${params.size > 0 ? `?${params}` : ''}`;
   const wire = await apiGet<ExecutionSummaryWire[]>(path, { signal });
   return (wire ?? []).map(adaptSummary);

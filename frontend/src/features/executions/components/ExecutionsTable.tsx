@@ -10,21 +10,15 @@ import { EXECUTION_COLUMNS, ROW_GRID } from './grid';
 
 interface ExecutionsTableProps {
   executions: ExecutionSummary[];
-  hasAnyExecutions: boolean;
   isFiltered: boolean;
   onClearFilters: () => void;
 }
 
-export function ExecutionsTable({
-  executions,
-  hasAnyExecutions,
-  isFiltered,
-  onClearFilters,
-}: ExecutionsTableProps) {
+export function ExecutionsTable({ executions, isFiltered, onClearFilters }: ExecutionsTableProps) {
   const roving = useRovingFocus<HTMLAnchorElement>(executions.map((e) => e.id));
 
   if (executions.length === 0) {
-    return hasAnyExecutions && isFiltered ? (
+    return isFiltered ? (
       <NoMatches message="No runs match these filters" onClear={onClearFilters} />
     ) : (
       <EmptyState

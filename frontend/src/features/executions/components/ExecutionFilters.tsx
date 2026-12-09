@@ -4,7 +4,7 @@ import { FilterInput } from '@/shared/filter/FilterInput';
 import { type FilterSchema, setSingleValue, valuesForKey } from '@/shared/filter/filterQuery';
 import type { Freshness } from '@/shared/hooks/useRefreshingQuery';
 import { ChipGroup, type ChipOption } from '@/shared/ui/ChipGroup';
-import { ResultCount, Toolbar, ToolbarDivider } from '@/shared/ui/Toolbar';
+import { Toolbar, ToolbarDivider } from '@/shared/ui/Toolbar';
 
 import type { ExecutionState, ExecutionSummary } from '../types';
 import { FreshnessIndicator } from './FreshnessIndicator';
@@ -25,8 +25,8 @@ interface ExecutionFiltersProps {
   onQuerySubmit: (value: string) => void;
   schema: FilterSchema<ExecutionSummary>;
   items: ExecutionSummary[];
-  totalCount: number;
-  filteredCount: number;
+  resultCount: number | undefined;
+  resultLimit: number;
   freshness: Freshness | undefined;
   searchInputRef: RefObject<HTMLInputElement>;
 }
@@ -37,8 +37,8 @@ export function ExecutionFilters({
   onQuerySubmit,
   schema,
   items,
-  totalCount,
-  filteredCount,
+  resultCount,
+  resultLimit,
   freshness,
   searchInputRef,
 }: ExecutionFiltersProps) {
@@ -66,9 +66,19 @@ export function ExecutionFilters({
         placeholder="Filter - try state:running or workflow:greet"
       />
       <div className="ml-auto flex items-center gap-3">
-        <ResultCount total={totalCount} shown={filteredCount} noun="execution" />
+        {resultCount !== undefined && <HistoryCount count={resultCount} limit={resultLimit} />}
         {freshness && <FreshnessIndicator freshness={freshness} />}
       </div>
     </Toolbar>
+  );
+}
+
+function HistoryCount({ count, limit }: { count: number; limit: number }) {
+  const shown = count >= limit ? `${limit}+` : String(count);
+  const noun = count === 1 ? 'execution' : 'executions';
+  return (
+    <span className="whitespace-nowrap font-mono text-xs tabular-nums text-cmd-fg-mute">
+      {`${shown} ${noun} \u00b7 all history`}
+    </span>
   );
 }
