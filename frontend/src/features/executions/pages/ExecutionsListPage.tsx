@@ -20,6 +20,7 @@ import { ExecutionFilters } from '../components/ExecutionFilters';
 import { ExecutionsTable, ExecutionsTableSkeleton } from '../components/ExecutionsTable';
 import { OutageBanner } from '../components/OutageBanner';
 import { RetryNowButton } from '../components/RetryNowButton';
+import type { OpenedRow } from '../hooks/useBackToTheOpenedRow';
 import { useExecutionsList } from '../queries';
 import type { ExecutionSummary } from '../types';
 
@@ -71,6 +72,7 @@ const LIST_LIMIT = 50;
 
 export function ExecutionsListPage() {
   const { query, setQuery, submittedQuery, submitQuery } = useFilterInTheAddress();
+  const { openedRow, rememberOpenedRow } = useOpenedRowInTheHistory();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { data, isLoading, isError, isFetching, error, freshness, refetch } = useExecutionsList({
     ...parseListFilter(submittedQuery),
@@ -121,6 +123,8 @@ export function ExecutionsListPage() {
             resultLimit={LIST_LIMIT}
             isFiltered={submittedQuery.trim() !== ''}
             onClearFilters={() => submitQuery('')}
+            openedRow={openedRow}
+            onRowOpen={rememberOpenedRow}
           />
         </>
       )}
@@ -145,6 +149,17 @@ function useFilterInTheAddress() {
     if (address !== addressOf(submittedQuery)) navigate({ search: address });
   };
   return { query, setQuery, submittedQuery, submitQuery };
+}
+
+function useOpenedRowInTheHistory() {
+  const { search, state } = useLocation();
+  const navigate = useNavigate();
+  return {
+    openedRow: (state as { openedRow?: OpenedRow } | null)?.openedRow,
+    // Called before the row's link pushes the Execution, so it writes the list's own history entry.
+    rememberOpenedRow: (openedRow: OpenedRow) =>
+      navigate({ search }, { replace: true, state: { openedRow } }),
+  };
 }
 
 function addressOf(fieldText: string) {

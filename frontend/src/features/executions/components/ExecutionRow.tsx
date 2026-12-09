@@ -14,6 +14,7 @@ import {
   relativeTime,
   shortId,
 } from '@/shared/lib/format';
+import { lastInputWasPointer } from '@/shared/lib/lastInput';
 import { SkeletonBar } from '@/shared/ui/Table';
 import { Tooltip, TOOLTIP_DELAY_MS } from '@/shared/ui/Tooltip';
 
@@ -71,7 +72,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       tabIndex={tabIndex}
       onFocus={() => {
         onFocus();
-        tooltips.onFocus();
+        if (!lastInputWasPointer()) tooltips.onFocus();
       }}
       onBlur={tooltips.onBlur}
       onKeyDown={tooltips.onKeyDown}
