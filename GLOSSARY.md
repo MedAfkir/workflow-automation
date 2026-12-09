@@ -26,6 +26,24 @@ _Avoid_: default dependency, sequential link
 A **Task** that steers the run instead of doing work itself: it starts **Child task runs** (ForEach, If, Switch) or holds back its dependents (Wait).
 _Avoid_: control task, container
 
+### Starting
+
+**Trigger**:
+What a **Workflow** declares to start its **Executions** on its own: a Schedule trigger on a cron, or a Webhook trigger when an HTTP request arrives. A run started by hand has no Trigger.
+_Avoid_: event source, hook
+
+**Admission**:
+The one step every request to run a **Workflow** goes through, whatever its source: it creates an **Execution**, hands back the one an earlier request with the same **Idempotency key** created, or refuses the request.
+_Avoid_: submission, creation, enqueueing
+
+**Workflow input**:
+A named, typed value a **Workflow** declares and every **Execution** of it carries: the value its request gave, else the input's default, else empty when the input is optional.
+_Avoid_: parameter, argument
+
+**Idempotency key**:
+A key that comes with a request to run a **Workflow**. As long as an **Execution** of that Workflow carries the key, every request with it gets that Execution instead of a new one.
+_Avoid_: dedup key, request id
+
 ### Running
 
 **Execution**:
