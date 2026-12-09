@@ -48,8 +48,8 @@ public record TaskRun(
             throw new IllegalArgumentException("ids required");
         }
         if (state == null) state = TaskRunState.PENDING;
-        inputs = inputs == null ? Map.of() : Map.copyOf(inputs);
-        outputs = outputs == null ? Map.of() : Map.copyOf(outputs);
+        inputs = NullableMaps.copyOf(inputs);
+        outputs = NullableMaps.copyOf(outputs);
         attempts = attempts == null ? List.of() : List.copyOf(attempts);
     }
 

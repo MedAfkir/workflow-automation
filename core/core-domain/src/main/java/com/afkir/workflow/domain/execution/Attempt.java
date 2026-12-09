@@ -23,8 +23,8 @@ public record Attempt(
     public Attempt {
         if (number < 1) throw new IllegalArgumentException("number >= 1");
         if (state == null) throw new IllegalArgumentException("state required");
-        inputs = inputs == null ? Map.of() : Map.copyOf(inputs);
-        outputs = outputs == null ? Map.of() : Map.copyOf(outputs);
+        inputs = NullableMaps.copyOf(inputs);
+        outputs = NullableMaps.copyOf(outputs);
     }
 
     static Attempt planned(int number, Instant earliestStartAt) {

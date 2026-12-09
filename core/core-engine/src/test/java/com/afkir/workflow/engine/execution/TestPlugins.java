@@ -145,6 +145,18 @@ final class TestPlugins {
         }
     }
 
+    /** Returns what an Http Task returns for {@code 204 No Content}: a status and a null body. */
+    @Plugin(id = "test.NoContentPlugin", version = "1.0.0")
+    static final class NoContentPlugin implements RunnableTask<NoContentPlugin.Input, NoContentPlugin.Out> {
+        public record Input() {}
+        public record Out(int status, String body) implements TaskOutput {}
+
+        @Override
+        public Out run(RunContext<Input> ctx) {
+            return new Out(204, null);
+        }
+    }
+
     /** Fails with a retryable error on its first {@code failures} runs, then succeeds. */
     @Plugin(id = "test.FlakyPlugin", version = "1.0.0")
     static final class FlakyPlugin implements RunnableTask<FlakyPlugin.Input, FlakyPlugin.Out> {
