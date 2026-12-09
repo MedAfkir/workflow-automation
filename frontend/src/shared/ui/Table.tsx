@@ -2,12 +2,13 @@ import type { ReactNode } from 'react';
 
 import { cn } from '@/shared/lib/cn';
 
-interface TableHeaderProps {
+interface TableHeaderProps<C extends string> {
   grid: string;
-  columns: readonly string[];
+  columns: readonly C[];
+  afterLabel?: Partial<Record<C, ReactNode>>;
 }
 
-export function TableHeader({ grid, columns }: TableHeaderProps) {
+export function TableHeader<C extends string>({ grid, columns, afterLabel }: TableHeaderProps<C>) {
   return (
     <div
       className={cn(
@@ -17,7 +18,13 @@ export function TableHeader({ grid, columns }: TableHeaderProps) {
       )}
     >
       {columns.map((column) => (
-        <div key={column}>{column}</div>
+        <div
+          key={column}
+          className={afterLabel?.[column] ? 'flex min-w-0 items-center gap-3' : undefined}
+        >
+          {column}
+          {afterLabel?.[column]}
+        </div>
       ))}
       <div aria-hidden />
     </div>
@@ -50,7 +57,7 @@ export function SkeletonRows({ grid, rows, children }: SkeletonRowsProps) {
   );
 }
 
-interface TableSkeletonProps extends TableHeaderProps {
+interface TableSkeletonProps extends TableHeaderProps<string> {
   rows: number;
   children: ReactNode;
 }
