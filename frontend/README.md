@@ -103,9 +103,11 @@ test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
   `api.requests` lists the requests received, in order, each with its full URL. A request with no
   handler fails the test.
 
-- jsdom has no `ResizeObserver` and no `EventSource`. `src/test/setup.ts` provides a
-  `ResizeObserver` that never reports, so React Flow canvases render. `fakeApi()` provides an
-  `EventSource` that never sends, so an Execution's log stream stays empty.
+- jsdom has no `ResizeObserver`, no `scrollIntoView` and no `EventSource`. `src/test/setup.ts`
+  provides a `ResizeObserver` that never reports, so React Flow canvases render, and a
+  `scrollIntoView` that does nothing, so the arrow keys move through a table's rows.
+  `fakeApi()` provides an `EventSource` that never sends, so an Execution's log stream stays
+  empty.
 
 - A feature's `testing.ts` holds its test builders and screen readers. In `executions`,
   `anExecution()` builds one item of the list API's answer and `listedExecutionIds()` reads the

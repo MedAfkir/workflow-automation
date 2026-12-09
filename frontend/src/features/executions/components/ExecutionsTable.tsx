@@ -5,6 +5,7 @@ import { cn } from '@/shared/lib/cn';
 import { CommandHint, EmptyState, NoMatches } from '@/shared/ui/States';
 import { TableHeader } from '@/shared/ui/Table';
 
+import { type OpenedRow, useBackToTheOpenedRow } from '../hooks/useBackToTheOpenedRow';
 import { useRowsHeldUnderPointer } from '../hooks/useRowsHeldUnderPointer';
 import type { ExecutionSummary } from '../types';
 import { ExecutionRow } from './ExecutionRow';
@@ -16,6 +17,8 @@ interface ExecutionsTableProps {
   resultLimit: number;
   isFiltered: boolean;
   onClearFilters: () => void;
+  openedRow?: OpenedRow;
+  onRowOpen: (row: OpenedRow) => void;
 }
 
 export function ExecutionsTable({
@@ -23,9 +26,12 @@ export function ExecutionsTable({
   resultLimit,
   isFiltered,
   onClearFilters,
+  openedRow,
+  onRowOpen,
 }: ExecutionsTableProps) {
   const held = useRowsHeldUnderPointer(executions);
   const roving = useRovingFocus<HTMLAnchorElement>(held.rows.map((e) => e.id));
+  const back = useBackToTheOpenedRow(openedRow, roving.elementOf);
 
   if (held.rows.length === 0) {
     return isFiltered ? (
@@ -43,6 +49,7 @@ export function ExecutionsTable({
 
   return (
     <div
+      ref={back.listRef}
       className="flex-1 overflow-auto bg-cmd-surface"
       onKeyDown={roving.onKeyDown}
       onPointerEnter={held.hold}
@@ -63,6 +70,7 @@ export function ExecutionsTable({
               role={left ? 'group' : undefined}
               aria-label={left ? 'No longer in this list' : undefined}
               className={cn('motion-safe:transition-[filter]', left && 'grayscale')}
+              onClickCapture={() => onRowOpen(back.positionOf(e.id))}
             >
               <ExecutionRow
                 execution={e}

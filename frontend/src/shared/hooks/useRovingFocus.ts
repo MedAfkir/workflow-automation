@@ -34,6 +34,8 @@ export function useRovingFocus<T extends HTMLElement>(ids: readonly string[], en
     [enabled, move],
   );
 
+  const elementOf = useCallback((id: string) => refs.current.get(id), []);
+
   const itemProps = (id: string) => ({
     tabIndex: id === rovingId ? 0 : -1,
     onFocus: () => setActiveId(id),
@@ -43,5 +45,5 @@ export function useRovingFocus<T extends HTMLElement>(ids: readonly string[], en
     },
   });
 
-  return { activeId, setActiveId, onKeyDown, itemProps };
+  return { activeId, setActiveId, onKeyDown, itemProps, elementOf };
 }
