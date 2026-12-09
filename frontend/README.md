@@ -86,8 +86,9 @@ test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
 ```
 
 - `renderApp(url)` (`src/test/renderApp.tsx`) renders the app's routes at `url`, sidebar
-  included, in a memory router with a fresh query client configured like the app's. It returns
-  Testing Library's render result plus `user`, a user-event instance for clicks and typing.
+  included, in a memory router with a fresh query client configured like the app's and a fresh
+  backend status. It returns Testing Library's render result plus `user`, a user-event instance
+  for clicks and typing.
 - `fakeApi()` (`src/test/fakeApi.ts`) replaces `fetch` for one test. `api.get(path, handler)`
   answers every GET on `path`, whatever its query string; calling it again for the same path
   changes the next answers. The handler receives `{ method, url }` and:
@@ -106,6 +107,8 @@ test('shouldListTheExecutionsTheApiReturnsInTheOrderReturned', async () => {
 - A feature's `testing.ts` holds its test builders and screen readers. In `executions`,
   `anExecution()` builds one item of the list API's answer and `listedExecutionIds()` reads the
   listed Executions from top to bottom.
+- `backendStatus()` (`src/test/sidebar.ts`) reads the sidebar's status line: `backend connected`,
+  `backend unreachable`, `connecting...` or `demo data`.
 - Find things on the screen the way a user does: by role, label or text, never by class name.
 - Name tests `should<Behaviour>[When<Condition>]`, as in the backend.
 
@@ -153,14 +156,14 @@ src/
       index.ts          public API of the feature
       testing.ts        builders and screen readers for the feature's page tests
   shared/
-    api/                fetch client, ApiError
+    api/                fetch client, ApiError, backend status
     ui/                 Button, Badge, Kbd, PageHeader, Toolbar, ChipGroup, SearchField, Table, States
     filter/             filter query language and FilterInput
     hooks/              useHotkeys, useRovingFocus, useFocusTrap, useRefreshingQuery
     lib/                cn, formatters, env flags, the shared 1s clock
   mocks/                demo data, only used when VITE_DEMO=true
   styles/               Tailwind entry, design tokens, React Flow overrides
-  test/                 page-test setup: renderApp, fakeApi, pageVisibility, jsdom setup
+  test/                 page-test setup: renderApp, fakeApi, pageVisibility, sidebar, jsdom setup
 ```
 
 Features: `executions`, `workflows`, `editor`, `namespaces`, `plugins`, `secrets`, `landing`.
@@ -194,7 +197,13 @@ Features: `executions`, `workflows`, `editor`, `namespaces`, `plugins`, `secrets
 - The Executions list page loads through `useRefreshingQuery` (`src/shared/hooks`): a refresh
   every 5s, paused only while the page is hidden, one at once when it is shown again, no retry, a
   5s timeout per request, and a freshness state (up to date, updating, stale since) for the page
-  to show.
+  to show, read from the backend status.
+- Every request through `shared/api/client.ts` feeds the backend status
+  (`shared/api/backendStatus.ts`). A network error, a 5xx or no answer within 5s is a failure; any
+  other answer, a 4xx included, shows the backend is reachable. Two failures in a row make it
+  unreachable, and so does the first failure before anything is known or right after the list's
+  tab is shown again. The sidebar shows this status on every page; on the list, the freshness
+  indicator, the outage banner and the error screen read the same status, so they switch together.
 - Pages show real errors with `ErrorState`. Mock data only exists in demo mode.
 
 ### Styling

@@ -1,6 +1,7 @@
 import { Activity, GitBranch, KeyRound, Layers, Plug, Workflow } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 
+import { useBackendStatus } from '@/shared/api/backendStatus';
 import { cn } from '@/shared/lib/cn';
 import { DEMO_MODE } from '@/shared/lib/env';
 
@@ -77,18 +78,31 @@ export function Sidebar() {
       </nav>
 
       <div className="border-t border-cmd-line px-5 py-3">
-        <div className="flex items-center gap-2">
-          <span
-            className={cn(
-              'h-1.5 w-1.5 rounded-full',
-              DEMO_MODE ? 'bg-run-waiting' : 'bg-run-success motion-safe:animate-live-pulse',
-            )}
-          />
-          <span className="font-mono text-2xs text-cmd-fg-mute">
-            {DEMO_MODE ? 'demo data' : 'backend connected'}
-          </span>
-        </div>
+        <BackendStatusLine />
       </div>
     </aside>
   );
+}
+
+const STATUS_LINES = {
+  demo: { dot: 'bg-run-waiting', label: 'demo data' },
+  connecting: { dot: 'border border-cmd-fg-mute', label: 'connecting...' },
+  connected: { dot: 'bg-run-success motion-safe:animate-live-pulse', label: 'backend connected' },
+  unreachable: { dot: 'bg-run-waiting', label: 'backend unreachable' },
+};
+
+function BackendStatusLine() {
+  const line = statusLine(useBackendStatus((status) => status.reachable));
+  return (
+    <div className="flex items-center gap-2">
+      <span className={cn('h-1.5 w-1.5 rounded-full', line.dot)} />
+      <span className="font-mono text-2xs text-cmd-fg-mute">{line.label}</span>
+    </div>
+  );
+}
+
+function statusLine(reachable: boolean | undefined) {
+  if (DEMO_MODE) return STATUS_LINES.demo;
+  if (reachable === undefined) return STATUS_LINES.connecting;
+  return reachable ? STATUS_LINES.connected : STATUS_LINES.unreachable;
 }

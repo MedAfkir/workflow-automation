@@ -3,7 +3,9 @@ import { expect, test, vi } from 'vitest';
 
 import { listedExecutionIds } from '@/features/executions/testing';
 import { mockExecution, mockExecutions } from '@/mocks/executions';
+import { hidePage, showPage } from '@/test/pageVisibility';
 import { renderApp } from '@/test/renderApp';
+import { backendStatus } from '@/test/sidebar';
 
 vi.hoisted(() => vi.stubEnv('VITE_DEMO', 'true'));
 
@@ -33,4 +35,23 @@ test('shouldListExecutionsNewestFirst', async () => {
     (id) => mockExecutions.find((e) => e.id === id)?.createdAt,
   );
   expect(createdAt).toEqual([...createdAt].sort().reverse());
+});
+
+test('shouldSayDemoDataInTheSidebarAndUpToDateInTheList', async () => {
+  renderApp('/executions');
+
+  await waitFor(() => expect(listedExecutionIds()).toHaveLength(mockExecutions.length));
+
+  expect(backendStatus()).toBe('demo data');
+  expect(screen.getByRole('status').textContent).toBe('up to date');
+});
+
+test('shouldStayUpToDateWhenThePageIsShownAgain', async () => {
+  renderApp('/executions');
+  await waitFor(() => expect(listedExecutionIds()).toHaveLength(mockExecutions.length));
+
+  hidePage();
+  showPage();
+
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('up to date'));
 });
