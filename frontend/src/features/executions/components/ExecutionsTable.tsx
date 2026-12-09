@@ -1,23 +1,33 @@
 import { Terminal } from 'lucide-react';
 
 import { useRovingFocus } from '@/shared/hooks/useRovingFocus';
+import { cn } from '@/shared/lib/cn';
 import { CommandHint, EmptyState, NoMatches } from '@/shared/ui/States';
 import { TableHeader } from '@/shared/ui/Table';
 
+import { useRowsHeldUnderPointer } from '../hooks/useRowsHeldUnderPointer';
 import type { ExecutionSummary } from '../types';
 import { ExecutionRow } from './ExecutionRow';
 import { EXECUTION_COLUMNS, ROW_GRID } from './grid';
+import { NewExecutionsPill } from './NewExecutionsPill';
 
 interface ExecutionsTableProps {
   executions: ExecutionSummary[];
+  resultLimit: number;
   isFiltered: boolean;
   onClearFilters: () => void;
 }
 
-export function ExecutionsTable({ executions, isFiltered, onClearFilters }: ExecutionsTableProps) {
-  const roving = useRovingFocus<HTMLAnchorElement>(executions.map((e) => e.id));
+export function ExecutionsTable({
+  executions,
+  resultLimit,
+  isFiltered,
+  onClearFilters,
+}: ExecutionsTableProps) {
+  const held = useRowsHeldUnderPointer(executions);
+  const roving = useRovingFocus<HTMLAnchorElement>(held.rows.map((e) => e.id));
 
-  if (executions.length === 0) {
+  if (held.rows.length === 0) {
     return isFiltered ? (
       <NoMatches message="No runs match these filters" onClear={onClearFilters} />
     ) : (
@@ -35,18 +45,33 @@ export function ExecutionsTable({ executions, isFiltered, onClearFilters }: Exec
     <div
       className="flex-1 overflow-auto bg-cmd-surface"
       onKeyDown={roving.onKeyDown}
+      onPointerEnter={held.hold}
+      onPointerLeave={held.release}
       aria-label="Executions"
     >
-      <TableHeader grid={ROW_GRID} columns={EXECUTION_COLUMNS} />
+      <TableHeader
+        grid={ROW_GRID}
+        columns={EXECUTION_COLUMNS}
+        afterLabel={{ Workflow: <NewExecutionsPill count={held.newCount} limit={resultLimit} /> }}
+      />
       <div>
-        {executions.map((e) => (
-          <ExecutionRow
-            key={e.id}
-            execution={e}
-            active={e.id === roving.activeId}
-            {...roving.itemProps(e.id)}
-          />
-        ))}
+        {held.rows.map((e) => {
+          const left = held.leftTheList(e.id);
+          return (
+            <div
+              key={e.id}
+              role={left ? 'group' : undefined}
+              aria-label={left ? 'No longer in this list' : undefined}
+              className={cn('motion-safe:transition-[filter]', left && 'grayscale')}
+            >
+              <ExecutionRow
+                execution={e}
+                active={e.id === roving.activeId}
+                {...roving.itemProps(e.id)}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );

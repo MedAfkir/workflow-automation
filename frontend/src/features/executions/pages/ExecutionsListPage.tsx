@@ -121,7 +121,9 @@ export function ExecutionsListPage() {
         <>
           {backendUnreachable && <OutageBanner retrying={isFetching} onRetry={retry} />}
           <ExecutionsTable
+            key={submittedQuery}
             executions={executions}
+            resultLimit={LIST_LIMIT}
             isFiltered={submittedQuery.trim() !== ''}
             onClearFilters={() => submitQuery('')}
           />
