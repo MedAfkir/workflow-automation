@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 
@@ -153,6 +153,26 @@ test('shouldNameTheTaskThatCausedAFailureAndItsAttemptOutOfTheMaximumUnderItsSta
   expect(failed.textContent).toContain('fetch_billing 3/3');
   const killed = screen.getByRole('link', { name: /killed/ });
   expect(killed.textContent).not.toMatch(/\d+\/\d+/);
+});
+
+test('shouldAdvanceAFinishedExecutionsStartTimeWithNoNewDataFromTheApi', async () => {
+  vi.useFakeTimers({ now: new Date('2026-12-08T12:12:30Z') });
+  const api = fakeApi();
+  api.get('/api/v1/executions', () => [
+    anExecution({
+      state: 'SUCCESS',
+      startedAt: '2026-12-08T12:00:00Z',
+      endedAt: '2026-12-08T12:00:05Z',
+    }),
+  ]);
+  renderApp('/executions');
+  const row = await screen.findByRole('link', { name: 'greet, success, started 12m ago' });
+  expect(within(row).queryByText('12m ago')).not.toBeNull();
+
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+  expect(row.getAttribute('aria-label')).toBe('greet, success, started 13m ago');
+  expect(within(row).queryByText('13m ago')).not.toBeNull();
 });
 
 async function renderGreetGreenAndSync() {

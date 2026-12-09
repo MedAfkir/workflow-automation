@@ -1,9 +1,10 @@
 import { ChevronRight } from 'lucide-react';
-import { forwardRef, useEffect, useState } from 'react';
+import { forwardRef, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { isExecutionLive } from '@/features/executions/lib/state';
-import type { ExecutionState, ExecutionSummary } from '@/features/executions/types';
+import type { ExecutionSummary } from '@/features/executions/types';
+import { onEverySecond } from '@/shared/lib/clock';
 import { cn } from '@/shared/lib/cn';
 import { formatDuration, relativeTime, shortId } from '@/shared/lib/format';
 import { SkeletonBar } from '@/shared/ui/Table';
@@ -22,7 +23,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
   { execution, active, tabIndex, onFocus },
   ref,
 ) {
-  const now = useNow(execution.state);
+  const now = useNow(execution);
   const duration =
     execution.startedAt &&
     formatDuration(
@@ -126,12 +127,21 @@ export function ExecutionRowSkeleton() {
   );
 }
 
-function useNow(state: ExecutionState): number {
+function useNow({ state, startedAt }: ExecutionSummary): number {
   const [now, setNow] = useState(() => Date.now());
+  const shownAt = useRef(now);
   useEffect(() => {
-    if (!isExecutionLive(state)) return;
-    const interval = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [state]);
+    shownAt.current = now;
+  }, [now]);
+  useEffect(
+    () =>
+      onEverySecond((next) => {
+        const changed =
+          isExecutionLive(state) ||
+          relativeTime(startedAt, next) !== relativeTime(startedAt, shownAt.current);
+        if (changed) setNow(next);
+      }),
+    [state, startedAt],
+  );
   return now;
 }
