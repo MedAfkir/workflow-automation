@@ -201,6 +201,23 @@ class ExecutionListIT extends IntegrationTestBase {
                 .allSatisfy(id -> assertThat(listed.get(id).path("failureCause").isNull()).isTrue());
     }
 
+    @Test
+    void shouldReturnTheResumeTimeOfASuspendedExecutionAndNullOnTheOthers() {
+        var sync = seedWorkflow("billing", "sync-invoices");
+        var resumesAt = T0.plus(Duration.ofHours(1));
+        var suspended = seedExecution(sync, 1, execution -> execution.started().suspended(resumesAt));
+        var queued = seedExecution(sync, ExecutionState.CREATED, 2);
+        var resumed = seedExecution(sync, 3, execution -> execution.started().suspended(resumesAt).started());
+        var succeeded = seedExecution(sync, SUCCESS, 4);
+
+        var listed = listById("");
+
+        assertThat(listed.get(suspended).path("resumesAt").isString()).isTrue();
+        assertThat(Instant.parse(listed.get(suspended).path("resumesAt").asString())).isEqualTo(resumesAt);
+        assertThat(List.of(queued, resumed, succeeded))
+                .allSatisfy(id -> assertThat(listed.get(id).path("resumesAt").isNull()).isTrue());
+    }
+
     private record SeededWorkflow(WorkflowId id, UUID revisionId) {
     }
 

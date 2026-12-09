@@ -3,6 +3,7 @@ import { forwardRef, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { isExecutionLive } from '@/features/executions/lib/state';
+import { waitingOf } from '@/features/executions/lib/waiting';
 import type { ExecutionSummary } from '@/features/executions/types';
 import { onEverySecond } from '@/shared/lib/clock';
 import { cn } from '@/shared/lib/cn';
@@ -31,6 +32,12 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         new Date(execution.startedAt).getTime(),
     );
   const started = execution.startedAt ? relativeTime(execution.startedAt, now) : '-';
+  const waiting = waitingOf(execution, now);
+  const when = !waiting
+    ? `started ${started}`
+    : waiting.kind === 'suspended'
+      ? `suspended, ${waiting.text}`
+      : waiting.text;
   const isFail = execution.state === 'FAILED' || execution.state === 'KILLED';
   const cause = execution.failureCause;
   const causeLabel = cause
@@ -43,7 +50,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       to={`/executions/${execution.id}`}
       tabIndex={tabIndex}
       onFocus={onFocus}
-      aria-label={`${execution.workflowKey}, ${execution.state.toLowerCase()}${causeLabel}, started ${started}`}
+      aria-label={`${execution.workflowKey}, ${execution.state.toLowerCase()}${causeLabel}, ${when}`}
       className={cn(
         'group grid items-center gap-4 px-6 py-2.5',
         ROW_GRID,
@@ -94,10 +101,27 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       </div>
 
       <div
-        className="font-mono text-xs tabular-nums text-cmd-fg-dim"
+        className={cn(
+          'min-w-0 font-mono text-xs tabular-nums',
+          waiting?.kind === 'queued' && waiting.late ? 'text-run-waiting' : 'text-cmd-fg-dim',
+        )}
         title={execution.startedAt ?? undefined}
       >
-        {started}
+        {waiting?.kind === 'suspended' ? (
+          <>
+            <div>suspended</div>
+            <div
+              className={cn(
+                'mt-0.5 truncate',
+                waiting.late ? 'text-run-waiting' : 'text-cmd-fg-mute group-hover:text-cmd-fg-dim',
+              )}
+            >
+              {waiting.text}
+            </div>
+          </>
+        ) : (
+          (waiting?.text ?? started)
+        )}
       </div>
 
       <div className="font-mono text-xs tabular-nums text-cmd-fg-dim">{duration ?? '-'}</div>

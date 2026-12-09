@@ -16,5 +16,6 @@ public record ExecutionSummaryResponse(
         Instant startedAt,
         Instant endedAt,
         Instant createdAt,
-        FailureCauseResponse failureCause) {
+        FailureCauseResponse failureCause,
+        Instant resumesAt) {
 }

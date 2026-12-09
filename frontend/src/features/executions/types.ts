@@ -27,6 +27,7 @@ export interface ExecutionSummary {
   endedAt: string | null;
   createdAt: string;
   failureCause: FailureCause | null;
+  resumesAt: string | null;
 }
 
 export interface Execution extends ExecutionSummary {

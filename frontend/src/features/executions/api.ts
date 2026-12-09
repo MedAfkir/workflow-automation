@@ -24,9 +24,10 @@ export interface ExecutionSummaryWire {
   endedAt: string | null;
   createdAt: string;
   failureCause: FailureCause | null;
+  resumesAt: string | null;
 }
 
-interface ExecutionResponseWire extends Omit<ExecutionSummaryWire, 'failureCause'> {
+interface ExecutionResponseWire extends Omit<ExecutionSummaryWire, 'failureCause' | 'resumesAt'> {
   workflowRevisionId: string;
   inputs: Record<string, unknown>;
   outputs: Record<string, unknown> | null;
@@ -72,6 +73,7 @@ function adaptSummary(w: ExecutionSummaryWire): ExecutionSummary {
     endedAt: w.endedAt,
     createdAt: w.createdAt,
     failureCause: w.failureCause,
+    resumesAt: w.resumesAt,
   };
 }
 
@@ -117,6 +119,7 @@ function adaptDetail(d: ExecutionDetailWire): Execution {
     endedAt: e.endedAt,
     createdAt: e.createdAt,
     failureCause: null,
+    resumesAt: null,
     waitUntil: null,
     taskRuns: d.taskRuns.map((t) => adaptTaskRun(t, e.id)),
   };
