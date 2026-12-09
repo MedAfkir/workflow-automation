@@ -17,6 +17,40 @@ export function formatClockTime(d: Date): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+export function exactTimeParts(iso: string): { local: string; utc: string } {
+  const d = new Date(iso);
+  const local = `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${formatClockTime(d)}`;
+  if (d.getTimezoneOffset() === 0) return { local, utc: 'UTC' };
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const clock = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+  const day =
+    d.getUTCDate() === d.getDate()
+      ? ''
+      : `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} `;
+  return { local, utc: `(${day}${clock} UTC)` };
+}
+
+export function formatExactTime(iso: string): string {
+  const { local, utc } = exactTimeParts(iso);
+  return `${local} ${utc}`;
+}
+
 export function shortId(id: string): string {
   if (id.length <= 12) return id;
   return `${id.slice(0, 4)}...${id.slice(-4)}`;
