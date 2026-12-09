@@ -157,7 +157,7 @@ src/
     ui/                 Button, Badge, Kbd, PageHeader, Toolbar, ChipGroup, SearchField, Table, States
     filter/             filter query language and FilterInput
     hooks/              useHotkeys, useRovingFocus, useFocusTrap, useRefreshingQuery
-    lib/                cn, formatters, env flags
+    lib/                cn, formatters, env flags, the shared 1s clock
   mocks/                demo data, only used when VITE_DEMO=true
   styles/               Tailwind entry, design tokens, React Flow overrides
   test/                 page-test setup: renderApp, fakeApi, pageVisibility, jsdom setup
