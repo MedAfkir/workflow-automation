@@ -19,10 +19,13 @@ test('shouldSendEachFilterKeyAndTheFreeTextToTheApi', async () => {
   api.get('/api/v1/executions', () => []);
   const { user } = renderApp('/executions');
 
-  await user.type(
-    await screen.findByRole('combobox', { name: 'Filter executions' }),
-    'state:FAILED state:KILLED workflow:gre namespace:prod trigger:WEBHOOK execution:7f3a sync{Enter}',
+  // Pasted, not typed: each typed key re-renders the page, and 96 of them can outrun the test's
+  // five seconds under a full run.
+  await user.click(await screen.findByRole('combobox', { name: 'Filter executions' }));
+  await user.paste(
+    'state:FAILED state:KILLED workflow:gre namespace:prod trigger:WEBHOOK execution:7f3a sync',
   );
+  await user.keyboard('{Enter}');
 
   await waitFor(() =>
     expect(listRequestsParams(api.requests).at(-1)).toEqual({
