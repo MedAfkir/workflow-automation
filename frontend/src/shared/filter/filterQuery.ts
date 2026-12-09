@@ -194,7 +194,7 @@ export function valuesForKey(input: string, key: string): string[] {
     .map((c) => c.value);
 }
 
-export function setSingleValue(input: string, key: string, value: string | null): string {
+export function setValues(input: string, key: string, values: readonly string[]): string {
   const kept = input
     .split(WS)
     .filter(Boolean)
@@ -202,6 +202,5 @@ export function setSingleValue(input: string, key: string, value: string | null)
       const colon = chunk.indexOf(':');
       return colon <= 0 || chunk.slice(0, colon).toLowerCase() !== key;
     });
-  if (value != null) kept.push(`${key}:${value}`);
-  return kept.join(' ');
+  return [...kept, ...values.map((value) => `${key}:${value}`)].join(' ');
 }

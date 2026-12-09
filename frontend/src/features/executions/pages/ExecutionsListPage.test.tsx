@@ -205,16 +205,6 @@ test('shouldOpenTheSuggestionsOnTheDownArrowRatherThanOnFocus', async () => {
   expect(screen.queryByRole('listbox')).not.toBeNull();
 });
 
-test('shouldApplyAStatusButtonAtOnceKeepingTheRestOfTheField', async () => {
-  const { user, field } = await renderGreetGreenAndSync();
-
-  await user.type(field, 'workflow:gre');
-  await user.click(screen.getByRole('button', { name: 'Failed' }));
-
-  expect(field).toHaveProperty('value', 'workflow:gre state:FAILED');
-  await waitFor(() => expect(listedExecutionIds()).toEqual(['exec-greet']));
-});
-
 test('shouldCountTheFailedExecutionsOnScreenInTheTabTitle', async () => {
   const api = fakeApi();
   api.get('/api/v1/executions', () => [

@@ -1,7 +1,9 @@
 import type { RefObject } from 'react';
 
+import { parseListFilter } from '@/features/executions/lib/listFilter';
+import { EXECUTION_STATES, isExecutionLive } from '@/features/executions/lib/state';
 import { FilterInput } from '@/shared/filter/FilterInput';
-import { type FilterSchema, setSingleValue, valuesForKey } from '@/shared/filter/filterQuery';
+import { type FilterSchema, setValues } from '@/shared/filter/filterQuery';
 import type { Freshness } from '@/shared/hooks/useRefreshingQuery';
 import { ChipGroup, type ChipOption } from '@/shared/ui/ChipGroup';
 import { Toolbar, ToolbarDivider } from '@/shared/ui/Toolbar';
@@ -9,15 +11,21 @@ import { Toolbar, ToolbarDivider } from '@/shared/ui/Toolbar';
 import type { ExecutionState, ExecutionSummary } from '../types';
 import { FreshnessIndicator } from './FreshnessIndicator';
 
-type StateChip = 'ALL' | ExecutionState;
+type StatusButton = 'ALL' | 'LIVE' | 'PROBLEMS' | 'SUCCESS';
 
-const STATE_CHIPS: ChipOption<StateChip>[] = [
+const STATUS_BUTTONS: ChipOption<StatusButton>[] = [
   { value: 'ALL', label: 'All' },
-  { value: 'RUNNING', label: 'Running' },
+  { value: 'LIVE', label: 'Live' },
+  { value: 'PROBLEMS', label: 'Problems' },
   { value: 'SUCCESS', label: 'Success' },
-  { value: 'FAILED', label: 'Failed' },
-  { value: 'KILLED', label: 'Killed' },
 ];
+
+const STATES_OF: Record<StatusButton, readonly ExecutionState[]> = {
+  ALL: [],
+  LIVE: EXECUTION_STATES.filter(isExecutionLive),
+  PROBLEMS: ['FAILED', 'KILLED'],
+  SUCCESS: ['SUCCESS'],
+};
 
 interface ExecutionFiltersProps {
   query: string;
@@ -42,17 +50,16 @@ export function ExecutionFilters({
   freshness,
   searchInputRef,
 }: ExecutionFiltersProps) {
-  const states = valuesForKey(query, 'state');
-  const isActive = (value: StateChip) =>
-    value === 'ALL'
-      ? states.length === 0
-      : states.length === 1 && states[0].toUpperCase() === value;
-  const selectState = (value: StateChip) =>
-    onQuerySubmit(setSingleValue(query, 'state', value === 'ALL' ? null : value));
+  const fieldStates = new Set(parseListFilter(query).state?.map((state) => state.toUpperCase()));
+  const isLit = (button: StatusButton) =>
+    STATES_OF[button].length === fieldStates.size &&
+    STATES_OF[button].every((state) => fieldStates.has(state));
+  const selectStatus = (button: StatusButton) =>
+    onQuerySubmit(setValues(query, 'state', STATES_OF[button]));
 
   return (
     <Toolbar>
-      <ChipGroup options={STATE_CHIPS} isActive={isActive} onSelect={selectState} />
+      <ChipGroup options={STATUS_BUTTONS} isActive={isLit} onSelect={selectStatus} />
       <ToolbarDivider />
       <FilterInput
         className="w-96"
