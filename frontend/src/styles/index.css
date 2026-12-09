@@ -20,6 +20,7 @@
     --cmd-accent-dim: 0.56 0.1 195;
     --cmd-fail-wash: 0.21 0.03 25;
     --cmd-fail-wash-hover: 0.26 0.04 25;
+    --cmd-fail-wash-sel: 0.3 0.07 25;
 
     --run-created: 0.7 0.018 195;
     --run-pending: 0.7 0.018 195;
@@ -27,7 +28,9 @@
     --run-waiting: 0.78 0.12 75;
     --run-success: 0.74 0.13 150;
     --run-failed: 0.66 0.18 25;
+    --run-failed-strong: 0.72 0.15 25;
     --run-killed: 0.64 0.1 40;
+    --run-killed-strong: 0.72 0.1 40;
     --run-skipped: 0.55 0.01 195;
   }
 

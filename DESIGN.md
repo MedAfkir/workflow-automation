@@ -16,12 +16,15 @@ colors:
   accent-dim: "oklch(0.560 0.100 195)"
   fail-wash: "oklch(0.210 0.030 25)"
   fail-wash-hover: "oklch(0.260 0.040 25)"
+  fail-wash-selected: "oklch(0.300 0.070 25)"
   run-created: "oklch(0.700 0.018 195)"
   run-running: "oklch(0.720 0.120 235)"
   run-waiting: "oklch(0.780 0.120 75)"
   run-success: "oklch(0.740 0.130 150)"
   run-failed: "oklch(0.660 0.180 25)"
+  run-failed-strong: "oklch(0.720 0.150 25)"
   run-killed: "oklch(0.640 0.100 40)"
+  run-killed-strong: "oklch(0.720 0.100 40)"
   run-skipped: "oklch(0.550 0.010 195)"
 typography:
   title:
@@ -96,6 +99,9 @@ components:
   table-row-selected:
     backgroundColor: "{colors.selected}"
     textColor: "{colors.fg}"
+  table-row-selected-failed:
+    backgroundColor: "{colors.fail-wash-selected}"
+    textColor: "{colors.fg}"
   popover:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.fg}"
@@ -163,7 +169,8 @@ carries depth.
   popovers.
 - **Hover** (`oklch(0.275 0.010 195)`): row and control hover.
 - **Selected** (`oklch(0.305 0.045 195)`): row selected from the keyboard
-  (tinted teal: the selection reads without being the full accent).
+  (tinted teal: the selection reads without being the full accent). A
+  failed or Killed row takes Fail Wash Selected instead.
 - **Hairline** (`oklch(0.305 0.010 195)`, `line`): thin separators.
 - **Hairline Strong** (`oklch(0.400 0.012 195)`, `line-strong`): header
   underlines, structural separators.
@@ -174,6 +181,10 @@ carries depth.
   and KILLED states (draws the eye without extra chrome).
 - **Fail Wash Hover** (`oklch(0.260 0.040 25)`, `fail-wash-hover`): the
   Fail Wash under the pointer, so a failed row stays red on hover.
+- **Fail Wash Selected** (`oklch(0.300 0.070 25)`, `fail-wash-selected`):
+  a failed or Killed row selected from the keyboard. One step lighter
+  than Fail Wash Hover, as Selected sits above Hover, so the row reads as
+  both selected and failed, with or without focus.
 
 ### Tertiary
 **Status sub-palette (color-blind safe by construction).** Its hues stay
@@ -184,6 +195,10 @@ Color only reinforces a glyph and a mono label.
   (green) · **Failed** `oklch(0.660 0.180 25)` (red) · **Killed**
   `oklch(0.640 0.100 40)` (muted orange) · **Created/Pending**
   `oklch(0.700 0.018 195)` · **Skipped** `oklch(0.550 0.010 195)`.
+- **Failed Strong** `oklch(0.720 0.150 25)` (`run-failed-strong`) ·
+  **Killed Strong** `oklch(0.720 0.100 40)` (`run-killed-strong`): the
+  Failed and Killed colours for text on a selected row, where the base
+  colours fall below 4.5:1.
 
 ### Named Rules
 **The Rationed Accent Rule.** One chromatic accent (teal 195), on 10% or
@@ -193,6 +208,13 @@ rarity IS the message.
 
 **The Tinted Neutral Rule.** No pure grey, never `#000` or `#fff`. Every
 neutral is tinted toward hue 195 (chroma 0.006 to 0.045).
+
+**The Selection-Keeps-Failure Rule.** Selecting a row never hides its
+failure. A failed or Killed row selected from the keyboard takes
+`fail-wash-selected`, every other row `selected`, and the row keeps that
+background after focus leaves the list. Text on a selected row holds
+4.5:1: secondary text in `fg-dim`, Failed and Killed text in
+`run-failed-strong` and `run-killed-strong`.
 
 ## 3. Typography
 

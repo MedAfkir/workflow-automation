@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 
 import { isExecutionLive } from '@/features/executions/lib/state';
 import { type Waiting, waitingOf } from '@/features/executions/lib/waiting';
-import type { ExecutionSummary } from '@/features/executions/types';
+import type { ExecutionState, ExecutionSummary } from '@/features/executions/types';
 import { onEverySecond } from '@/shared/lib/clock';
 import { cn } from '@/shared/lib/cn';
 import {
@@ -30,6 +30,11 @@ interface ExecutionRowProps {
 const ROW_PADDING_Y_PX = 10;
 const TOOLTIP_OFFSET_PX = ROW_PADDING_Y_PX + 2;
 
+const SELECTED_STATE_TEXT: Partial<Record<ExecutionState, string>> = {
+  FAILED: 'text-run-failed-strong',
+  KILLED: 'text-run-killed-strong',
+};
+
 export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(function ExecutionRow(
   { execution, active, tabIndex, onFocus },
   ref,
@@ -51,6 +56,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
       ? `suspended, ${waiting.text}`
       : waiting.text;
   const isFail = execution.state === 'FAILED' || execution.state === 'KILLED';
+  const secondary = secondaryText(active);
   const cause = execution.failureCause;
   const causeLabel = cause
     ? `, ${cause.taskId} attempt ${cause.attempt} of ${cause.maxAttempts}`
@@ -76,16 +82,21 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         'border-b border-cmd-line outline-none transition-colors',
         'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cmd-accent',
         active
-          ? 'bg-cmd-sel'
+          ? isFail
+            ? 'bg-cmd-fail-wash-sel'
+            : 'bg-cmd-sel'
           : isFail
             ? 'bg-cmd-fail-wash hover:bg-cmd-fail-wash-hover'
             : 'hover:bg-cmd-hover',
       )}
     >
       <div className="min-w-0">
-        <StatusBadge state={execution.state} />
+        <StatusBadge
+          state={execution.state}
+          className={active ? SELECTED_STATE_TEXT[execution.state] : undefined}
+        />
         {cause && (
-          <div className="mt-0.5 flex gap-1 font-mono text-xs text-cmd-fg-mute group-hover:text-cmd-fg-dim">
+          <div className={cn('mt-0.5 flex gap-1 font-mono text-xs', secondary)}>
             <span className="truncate">{cause.taskId}</span>{' '}
             <span className="shrink-0 tabular-nums">
               {cause.attempt}/{cause.maxAttempts}
@@ -96,7 +107,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
 
       <div className="min-w-0">
         <WorkflowKey workflowKey={execution.workflowKey} tooltipShown={tooltips.shown} />
-        <div className="mt-0.5 truncate font-mono text-xs text-cmd-fg-mute group-hover:text-cmd-fg-dim">
+        <div className={cn('mt-0.5 truncate font-mono text-xs', secondary)}>
           {execution.workflowNamespace}
           <span className="mx-1.5 text-cmd-line-strong">-</span>
           rev {execution.workflowRevision}
@@ -107,7 +118,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
           {execution.errorMessage && (
             <>
               <span className="mx-1.5 text-cmd-line-strong">-</span>
-              <span className="text-run-failed">
+              <span className={active ? 'text-run-failed-strong' : 'text-run-failed'}>
                 {execution.errorMessage.length > 72
                   ? execution.errorMessage.slice(0, 72) + '...'
                   : execution.errorMessage}
@@ -117,7 +128,7 @@ export const ExecutionRow = forwardRef<HTMLAnchorElement, ExecutionRowProps>(fun
         </div>
       </div>
 
-      <StartedCell execution={execution} now={now} tooltipShown={tooltips.shown} />
+      <StartedCell execution={execution} now={now} active={active} tooltipShown={tooltips.shown} />
 
       <div className="font-mono text-xs tabular-nums text-cmd-fg-dim">{duration ?? '-'}</div>
 
@@ -177,10 +188,12 @@ const WorkflowKey = memo(function WorkflowKey({
 const StartedCell = memo(function StartedCell({
   execution,
   now,
+  active,
   tooltipShown,
 }: {
   execution: ExecutionSummary;
   now: number;
+  active: boolean;
   tooltipShown: boolean;
 }) {
   const waiting = waitingOf(execution, now);
@@ -205,7 +218,7 @@ const StartedCell = memo(function StartedCell({
             <div
               className={cn(
                 'mt-0.5 truncate',
-                waiting.late ? 'text-run-waiting' : 'text-cmd-fg-mute group-hover:text-cmd-fg-dim',
+                waiting.late ? 'text-run-waiting' : secondaryText(active),
               )}
             >
               {waiting.text}
@@ -218,6 +231,10 @@ const StartedCell = memo(function StartedCell({
     </Tooltip>
   );
 });
+
+function secondaryText(active: boolean) {
+  return active ? 'text-cmd-fg-dim' : 'text-cmd-fg-mute group-hover:text-cmd-fg-dim';
+}
 
 interface ExactMoment {
   lead?: string;
