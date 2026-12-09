@@ -22,4 +22,5 @@ function fillJsdomGaps() {
     disconnect() {}
   }
   Object.assign(globalThis, { ResizeObserver: ResizeObserverThatNeverReports });
+  Element.prototype.scrollIntoView = () => {};
 }
