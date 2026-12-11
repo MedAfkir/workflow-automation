@@ -14,7 +14,10 @@ public @interface Plugin {
     
     String version();
 
+    /** The name readers see for the plugin, such as "HTTP request". */
+    String title() default "";
     
+    /** What the plugin does, in plain sentences; code goes between backticks. */
     String description() default "";
 
     
@@ -28,4 +31,14 @@ public @interface Plugin {
 
     
     String replacedBy() default "";
+
+    /** Complete Workflows that use the plugin, in YAML. */
+    Example[] examples() default {};
+
+    /**
+     * The record whose components, documented with {@link PropertyDoc}, describe a Flowable task's outputs.
+     * Only a Flowable task sets it: a Runnable task's outputs are its {@code RunnableTask} output type, and a
+     * trigger has none.
+     */
+    Class<?> outputs() default Void.class;
 }
