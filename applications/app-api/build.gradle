@@ -45,10 +45,32 @@ dependencies {
     testRuntimeOnly libs.junit.platform.launcher
 }
 
+def javaSourceRoots = rootProject.subprojects
+        .collect { it.file('src/main/java') }
+        .findAll { it.directory }
+
 tasks.named('test') {
     def definitionCases = rootProject.file('testdata/workflow-definition/cases.yaml')
     inputs.file(definitionCases)
             .withPropertyName('definitionCases')
             .withPathSensitivity(PathSensitivity.NONE)
     systemProperty 'workflow.definition-cases', definitionCases.absolutePath
+    systemProperty 'workflow.repository-root', rootDir.absolutePath
+    systemProperty 'workflow.source-roots', javaSourceRoots*.absolutePath.join(File.pathSeparator)
+}
+
+tasks.register('pluginCatalog', JavaExec) {
+    description = 'Writes build/catalog/plugins.json, the plugin catalog the manual generates its Reference chapters from.'
+    group = 'documentation'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.afkir.workflow.app.plugin.PluginCatalogExport'
+    def catalogFile = rootProject.layout.buildDirectory.file('catalog/plugins.json')
+    def commit = providers.exec { commandLine 'git', 'rev-parse', 'HEAD' }.standardOutput.asText.map { it.trim() }
+    inputs.property('commit', commit)
+    outputs.file(catalogFile)
+    def repositoryRoot = rootDir
+    argumentProviders.add({
+        [catalogFile.get().asFile.absolutePath, repositoryRoot.absolutePath, commit.get()] +
+                javaSourceRoots*.absolutePath
+    } as CommandLineArgumentProvider)
 }
