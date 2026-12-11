@@ -2,20 +2,25 @@ package com.afkir.workflow.app.plugin;
 
 import com.afkir.workflow.plugin.meta.PropertyDoc;
 import com.afkir.workflow.plugin.meta.Sensitive;
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.victools.jsonschema.generator.Option;
 import com.github.victools.jsonschema.generator.OptionPreset;
+import com.github.victools.jsonschema.generator.SchemaGenerationContext;
 import com.github.victools.jsonschema.generator.SchemaGenerator;
 import com.github.victools.jsonschema.generator.SchemaGeneratorConfig;
 import com.github.victools.jsonschema.generator.SchemaGeneratorConfigBuilder;
+import com.github.victools.jsonschema.generator.SchemaKeyword;
 import com.github.victools.jsonschema.generator.SchemaVersion;
+import com.github.victools.jsonschema.generator.TypeScope;
 import com.github.victools.jsonschema.module.jakarta.validation.JakartaValidationModule;
 import com.github.victools.jsonschema.module.jakarta.validation.JakartaValidationOption;
 import org.springframework.stereotype.Component;
 
+import java.util.Arrays;
 import java.util.Map;
 
 @Component
@@ -53,7 +58,12 @@ public class PluginSchemaBuilder {
             return property == null || property.value().isEmpty() ? null : property.value();
         });
 
+        fieldConfig.withIgnoreCheck(field ->
+                field.getAnnotationConsideringFieldAndGetter(JsonAnyGetter.class) != null);
+        builder.forTypesInGeneral().withAdditionalPropertiesResolver(PluginSchemaBuilder::anyGetterEntries);
+
         fieldConfig.withDescriptionResolver(field -> {
+            if (field.isFakeContainerItemScope()) return null;
             var doc = field.getAnnotationConsideringFieldAndGetter(PropertyDoc.class);
             if (doc == null || doc.description().isBlank()) return null;
             return doc.description();
@@ -66,6 +76,7 @@ public class PluginSchemaBuilder {
         });
 
         fieldConfig.withDefaultResolver(field -> {
+            if (field.isFakeContainerItemScope()) return null;
             var doc = field.getAnnotationConsideringFieldAndGetter(PropertyDoc.class);
             if (doc == null || doc.defaultValue().isBlank()) return null;
             return doc.defaultValue();
@@ -76,5 +87,24 @@ public class PluginSchemaBuilder {
                 ((ObjectNode) node).put("x-sensitive", true);
             }
         });
+    }
+
+    // A map marked @JsonAnyGetter holds keys not known in advance, such as a Flowable task's child Task ids:
+    // its values give the schema of every key the record does not name.
+    private static JsonNode anyGetterEntries(TypeScope scope, SchemaGenerationContext context) {
+        return Arrays.stream(scope.getType().getErasedType().getDeclaredFields())
+                .filter(field -> field.isAnnotationPresent(JsonAnyGetter.class))
+                .findFirst()
+                .map(field -> {
+                    var types = context.getTypeContext();
+                    var valueType = types.getTypeParameterFor(types.resolve(field.getGenericType()), Map.class, 1);
+                    ObjectNode entries = context.createDefinition(valueType);
+                    var doc = field.getAnnotation(PropertyDoc.class);
+                    if (doc != null && !doc.description().isBlank()) {
+                        entries.put(context.getKeyword(SchemaKeyword.TAG_DESCRIPTION), doc.description());
+                    }
+                    return (JsonNode) entries;
+                })
+                .orElse(null);
     }
 }

@@ -3,6 +3,7 @@ package com.afkir.workflow.plugin.builtin.task;
 import com.afkir.workflow.plugin.error.NonRetryableException;
 import com.afkir.workflow.plugin.error.RetryableException;
 import tools.jackson.databind.json.JsonMapper;
+import com.afkir.workflow.plugin.meta.Example;
 import com.afkir.workflow.plugin.meta.Plugin;
 import com.afkir.workflow.plugin.meta.PropertyDoc;
 import com.afkir.workflow.plugin.meta.Sensitive;
@@ -24,34 +25,86 @@ import java.util.Map;
 @Plugin(
         id = "io.workflowplatform.builtin.Http",
         version = "1.0.0",
-        description = "Performs an HTTP request",
-        categories = {"http", "integration"}
+        title = "HTTP request",
+        description = "Sends an HTTP request, following redirects, and returns the response. The Task run succeeds "
+                + "when the status is below 400. A 4xx status fails it without a retry, unless `allowFailureStatus` "
+                + "is true; a 5xx status, a timeout or a network error fails it in a way its `retry` policy can "
+                + "retry. POST, PUT and PATCH requests carry an `Idempotency-Key` header that keeps its value when "
+                + "the Task run is retried.",
+        categories = {"http", "integration"},
+        examples = {
+                @Example(title = "Create a resource and log the status", code = """
+                        namespace: demo
+                        key: create-user
+                        tasks:
+                          - id: create_user
+                            type: io.workflowplatform.builtin.Http
+                            config:
+                              url: https://api.example.com/users
+                              method: POST
+                              headers:
+                                Content-Type: application/json
+                              body:
+                                name: Ada Lovelace
+                          - id: log_status
+                            type: io.workflowplatform.builtin.Log
+                            config:
+                              message: "Created with status {{ outputs.create_user.status }}"
+                        """),
+                @Example(title = "Treat a 404 as an answer", code = """
+                        namespace: demo
+                        key: find-user
+                        inputs:
+                          user:
+                            type: string
+                        tasks:
+                          - id: find_user
+                            type: io.workflowplatform.builtin.Http
+                            config:
+                              url: "https://api.example.com/users/{{ inputs.user }}"
+                              allowFailureStatus: true
+                          - id: report
+                            type: io.workflowplatform.builtin.If
+                            config:
+                              condition: "{{ outputs.find_user.status == 404 }}"
+                              then:
+                                - id: not_found
+                                  type: io.workflowplatform.builtin.Log
+                                  config:
+                                    message: "No user {{ inputs.user }}"
+                        """)
+        }
 )
 public class Http implements RunnableTask<Http.Input, Http.Output> {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     public record Input(
-            @PropertyDoc(description = "Target URL", format = "url")
+            @PropertyDoc(description = "The URL to send the request to.", format = "url")
             @NotBlank
             String url,
 
-            @PropertyDoc(description = "HTTP method", defaultValue = "GET")
+            @PropertyDoc(description = "The HTTP method.", defaultValue = "GET")
             Method method,
 
-            @PropertyDoc(description = "HTTP headers")
+            @PropertyDoc(description = "The request headers, by name. No `Content-Type` is added for you: set it "
+                    + "when you send a body.")
             Map<String, String> headers,
 
-            @PropertyDoc(description = "Request body (object will be JSON-serialized, string sent as-is)")
+            @PropertyDoc(description = "The request body: a string is sent as it is, any other value as JSON. "
+                    + "GET, DELETE, HEAD and OPTIONS requests send no body.")
             Object body,
 
-            @PropertyDoc(description = "Connect+request timeout (ISO-8601, e.g. PT30S)", defaultValue = "PT30S")
+            @PropertyDoc(description = "How long to wait for the connection, then for the response, as an "
+                    + "ISO-8601 duration.", defaultValue = "PT30S")
             Duration timeout,
 
-            @PropertyDoc(description = "Treat 4xx as success (don't fail the task)", defaultValue = "false")
+            @PropertyDoc(description = "When true, a 4xx response ends the Task run successfully, with the "
+                    + "response in its outputs.", defaultValue = "false")
             Boolean allowFailureStatus,
 
-            @PropertyDoc(description = "Bearer token (sensitive, scrubbed from logs)")
+            @PropertyDoc(description = "Sent as an `Authorization: Bearer` header. It is not masked yet: it is "
+                    + "stored in clear with the Task run's inputs.")
             @Sensitive String bearerToken
     ) {
         public Input {
@@ -66,9 +119,15 @@ public class Http implements RunnableTask<Http.Input, Http.Output> {
     }
 
     public record Output(
+            @PropertyDoc(description = "The response status code.")
             int status,
+            @PropertyDoc(description = "The response headers, by name, each with the list of its values.")
             Map<String, List<String>> headers,
+            @PropertyDoc(description = "The response body: parsed JSON when its `Content-Type` contains json and "
+                    + "it parses, text otherwise, null when it is empty.")
             Object body,             
+            @PropertyDoc(description = "The time from sending the request to receiving the whole response, in "
+                    + "milliseconds.")
             long elapsedMs
     ) implements TaskOutput {
     }
