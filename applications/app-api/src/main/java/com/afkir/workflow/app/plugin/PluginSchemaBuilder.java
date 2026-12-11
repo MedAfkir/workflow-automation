@@ -2,6 +2,7 @@ package com.afkir.workflow.app.plugin;
 
 import com.afkir.workflow.plugin.meta.PropertyDoc;
 import com.afkir.workflow.plugin.meta.Sensitive;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -46,6 +47,11 @@ public class PluginSchemaBuilder {
 
     private void registerPluginAnnotations(SchemaGeneratorConfigBuilder builder) {
         var fieldConfig = builder.forFields();
+
+        fieldConfig.withPropertyNameOverrideResolver(field -> {
+            var property = field.getAnnotationConsideringFieldAndGetter(JsonProperty.class);
+            return property == null || property.value().isEmpty() ? null : property.value();
+        });
 
         fieldConfig.withDescriptionResolver(field -> {
             var doc = field.getAnnotationConsideringFieldAndGetter(PropertyDoc.class);
