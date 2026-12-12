@@ -60,6 +60,7 @@ Start with the narrowest command that covers what you touched, and widen it once
 | The engine: dispatch, leases, the runner | `./gradlew :core:core-engine:test`, then `./gradlew :applications:app-api:test` |
 | Module boundaries, packages, injection | `./gradlew :applications:app-api:test --tests "*ArchitectureTest"` |
 | A migration or the persistence adapters | `./gradlew :applications:app-api:test` (Testcontainers: Docker must be running) |
+| A plugin, its annotations or the plugin catalog | `./gradlew :applications:app-api:test --tests "*PluginCatalogExportTest"`, then `./gradlew :applications:app-api:pluginCatalog` ([docs/plugin-catalog.md](docs/plugin-catalog.md)) |
 | The frontend | `cd frontend && pnpm check`, then `pnpm test`, then `pnpm build` |
 | The CLI | `cd cli && go vet ./... && go test ./...` |
 | Before pushing | `./gradlew build`, the command CI runs |

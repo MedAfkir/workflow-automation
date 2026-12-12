@@ -1,5 +1,6 @@
 package com.afkir.workflow.plugin.builtin.task;
 
+import com.afkir.workflow.plugin.meta.Example;
 import com.afkir.workflow.plugin.meta.Plugin;
 import com.afkir.workflow.plugin.meta.PropertyDoc;
 import com.afkir.workflow.plugin.runtime.RunContext;
@@ -13,13 +14,34 @@ import java.time.Duration;
 @Plugin(
     id = "io.workflowplatform.builtin.Sleep",
     version = "1.0.0",
-    description = "Pauses execution for the configured duration"
+    title = "Sleep",
+    description = "Pauses the Task run for up to 60 minutes. The Execution keeps its worker while it sleeps: to "
+        + "pause for longer, or without keeping a worker, use a Wait.",
+    examples = @Example(title = "Leave ten seconds between two calls", code = """
+        namespace: demo
+        key: start-then-check
+        tasks:
+          - id: start_job
+            type: io.workflowplatform.builtin.Http
+            config:
+              url: https://api.example.com/jobs
+              method: POST
+          - id: pause
+            type: io.workflowplatform.builtin.Sleep
+            config:
+              duration: PT10S
+          - id: check_job
+            type: io.workflowplatform.builtin.Http
+            config:
+              url: https://api.example.com/jobs/latest
+        """)
 )
 @Component
 public class Sleep implements RunnableTask<Sleep.Input, Sleep.Output> {
 
     public record Input(
-        @PropertyDoc(description = "Duration in ISO-8601 format (e.g. PT5S, PT2M)")
+        @PropertyDoc(description = "How long to sleep, as an ISO-8601 duration such as PT5S or PT2M: more than "
+            + "zero and up to 60 minutes.")
         @NotNull
         Duration duration
     ) {
@@ -33,7 +55,10 @@ public class Sleep implements RunnableTask<Sleep.Input, Sleep.Output> {
         }
     }
 
-    public record Output(long sleptMs) implements TaskOutput {}
+    public record Output(
+        @PropertyDoc(description = "How long it slept, in milliseconds, rounded up to a multiple of 100.")
+        long sleptMs
+    ) implements TaskOutput {}
 
     @Override
     public Output run(RunContext<Input> ctx) throws InterruptedException {

@@ -1,5 +1,6 @@
 package com.afkir.workflow.plugin.builtin.trigger;
 
+import com.afkir.workflow.plugin.meta.Example;
 import com.afkir.workflow.plugin.meta.Plugin;
 import com.afkir.workflow.plugin.meta.PropertyDoc;
 import com.afkir.workflow.plugin.trigger.PolledTrigger;
@@ -20,8 +21,31 @@ import java.util.Optional;
 @Plugin(
         id = "io.workflowplatform.builtin.Schedule",
         version = "1.0.0",
-        description = "Fires the workflow on a cron schedule",
-        categories = {"trigger", "schedule"}
+        title = "Schedule",
+        description = "Starts an Execution of the Workflow each time its cron expression matches, in its time zone.",
+        caution = "Publishing a Workflow does not create its Schedule triggers yet: nothing runs when the cron "
+                + "expression matches ([#120](https://github.com/MedAfkir/workflow-automation/issues/120)).",
+        categories = {"trigger", "schedule"},
+        examples = @Example(title = "Report every night at two", code = """
+                namespace: demo
+                key: nightly-report
+                inputs:
+                  period:
+                    type: string
+                triggers:
+                  - id: every_night
+                    type: io.workflowplatform.builtin.Schedule
+                    config:
+                      cron: "0 2 * * *"
+                      timezone: Europe/Paris
+                      inputs:
+                        period: day
+                tasks:
+                  - id: report
+                    type: io.workflowplatform.builtin.Log
+                    config:
+                      message: "Building the {{ inputs.period }} report"
+                """)
 )
 @Component
 public class Schedule implements PolledTrigger<Schedule.Config> {
@@ -31,12 +55,14 @@ public class Schedule implements PolledTrigger<Schedule.Config> {
     );
 
     public record Config(
-            @PropertyDoc(description = "Cron expression (Unix 5-field format)")
+            @PropertyDoc(description = "A cron expression in the Unix five-field format: minute, hour, day of the "
+                    + "month, month, day of the week.")
             @NotBlank
             String cron,
-            @PropertyDoc(description = "Timezone (default UTC)", defaultValue = "UTC")
+            @PropertyDoc(description = "The time zone the cron expression is read in, as an IANA name such as "
+                    + "Europe/Paris.", defaultValue = "UTC")
             String timezone,
-            @PropertyDoc(description = "Inputs to pass to the workflow execution")
+            @PropertyDoc(description = "The Workflow inputs of every Execution it starts.")
             Map<String, Object> inputs
     ) {
         public Config {
