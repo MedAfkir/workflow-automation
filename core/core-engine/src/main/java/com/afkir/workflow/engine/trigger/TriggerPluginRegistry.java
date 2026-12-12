@@ -2,6 +2,7 @@ package com.afkir.workflow.engine.trigger;
 
 import com.afkir.workflow.plugin.meta.Plugin;
 import com.afkir.workflow.plugin.trigger.PolledTrigger;
+import com.afkir.workflow.plugin.trigger.WebhookTrigger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,6 +13,7 @@ import java.lang.reflect.Type;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 @Component
 public class TriggerPluginRegistry {
@@ -20,20 +22,37 @@ public class TriggerPluginRegistry {
 
     private final Map<String, RegisteredPolledTrigger> polled = new HashMap<>();
 
+    private final Map<String, RegisteredWebhookTrigger> webhooks = new HashMap<>();
+
     @Autowired
-    public TriggerPluginRegistry(List<PolledTrigger<?>> polledTriggers) {
+    public TriggerPluginRegistry(List<PolledTrigger<?>> polledTriggers, List<WebhookTrigger<?>> webhookTriggers) {
         polledTriggers.forEach(this::registerPolled);
-        log.info("TriggerPluginRegistry initialized with {} polled triggers", polled.size());
-        polled.keySet().stream().sorted().forEach(id -> log.info("  - {}", id));
+        webhookTriggers.forEach(this::registerWebhook);
+        log.info("TriggerPluginRegistry initialized with {} polled and {} webhook triggers",
+                polled.size(), webhooks.size());
+        Stream.concat(polled.keySet().stream(), webhooks.keySet().stream())
+                .sorted()
+                .forEach(id -> log.info("  - {}", id));
     }
 
     private void registerPolled(PolledTrigger<?> trigger) {
         var meta = readPluginAnnotation(trigger.getClass());
-        var configType = resolveConfigType(trigger.getClass());
-        if (polled.containsKey(meta.id())) {
-            throw new IllegalStateException("Duplicate polled trigger id: " + meta.id());
-        }
+        var configType = resolveConfigType(trigger.getClass(), PolledTrigger.class);
+        requireNewId(meta.id());
         polled.put(meta.id(), new RegisteredPolledTrigger(meta, trigger, configType));
+    }
+
+    private void registerWebhook(WebhookTrigger<?> trigger) {
+        var meta = readPluginAnnotation(trigger.getClass());
+        var configType = resolveConfigType(trigger.getClass(), WebhookTrigger.class);
+        requireNewId(meta.id());
+        webhooks.put(meta.id(), new RegisteredWebhookTrigger(meta, trigger, configType));
+    }
+
+    private void requireNewId(String id) {
+        if (polled.containsKey(id) || webhooks.containsKey(id)) {
+            throw new IllegalStateException("Duplicate trigger id: " + id);
+        }
     }
 
     private Plugin readPluginAnnotation(Class<?> clazz) {
@@ -45,10 +64,10 @@ public class TriggerPluginRegistry {
         return ann;
     }
 
-    private Class<?> resolveConfigType(Class<?> triggerClass) {
+    private Class<?> resolveConfigType(Class<?> triggerClass, Class<?> triggerInterface) {
         for (Type genericInterface : triggerClass.getGenericInterfaces()) {
             if (genericInterface instanceof ParameterizedType pt
-                    && pt.getRawType() == PolledTrigger.class) {
+                    && pt.getRawType() == triggerInterface) {
                 Type configType = pt.getActualTypeArguments()[0];
                 if (configType instanceof Class<?> c) return c;
                 if (configType instanceof ParameterizedType ptInput
@@ -71,13 +90,24 @@ public class TriggerPluginRegistry {
         return trigger;
     }
 
-    public Map<String, RegisteredPolledTrigger> all() {
+    public Map<String, RegisteredPolledTrigger> polled() {
         return Map.copyOf(polled);
+    }
+
+    public Map<String, RegisteredWebhookTrigger> webhooks() {
+        return Map.copyOf(webhooks);
     }
 
     public record RegisteredPolledTrigger(
             Plugin meta,
             PolledTrigger<?> instance,
+            Class<?> configType
+    ) {
+    }
+
+    public record RegisteredWebhookTrigger(
+            Plugin meta,
+            WebhookTrigger<?> instance,
             Class<?> configType
     ) {
     }
