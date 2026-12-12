@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -92,6 +93,30 @@ class PluginCatalogExportTest {
                 assertDescribed(plugin.id() + " outputs", plugin.outputs());
             }
         });
+    }
+
+    @Test
+    void shouldCautionReadersOnTheTriggersThatDoNotWorkYet() {
+        var catalog = catalog();
+
+        assertThat(plugin(catalog, "io.workflowplatform.builtin.Schedule").caution())
+                .contains("https://github.com/MedAfkir/workflow-automation/issues/120");
+        assertThat(plugin(catalog, "io.workflowplatform.builtin.Webhook").caution())
+                .contains(
+                        "https://github.com/MedAfkir/workflow-automation/issues/120",
+                        "https://github.com/MedAfkir/workflow-automation/issues/121");
+    }
+
+    @Test
+    void shouldWriteEveryCautionAsOneTrimmedLine() {
+        assertThat(catalog().plugins())
+                .extracting(Entry::caution)
+                .filteredOn(Objects::nonNull)
+                .isNotEmpty()
+                .allSatisfy(caution -> assertThat(caution)
+                        .isNotBlank()
+                        .isEqualTo(caution.strip())
+                        .doesNotContain("\n", "\r"));
     }
 
     @Test

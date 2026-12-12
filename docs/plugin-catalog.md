@@ -14,7 +14,7 @@ Everything a chapter says sits in the plugin's class:
 
 | What | Where |
 |---|---|
-| Title, description, examples, categories, version, deprecation | `@Plugin` on the class |
+| Title, description, caution, examples, categories, version, deprecation | `@Plugin` on the class |
 | Configuration | The input record (a trigger's config record), one `@PropertyDoc` per component. `@NotNull` and `@NotBlank` make a property required, `@JsonProperty` renames it as Workflows write it, `@Sensitive` marks a secret. |
 | Outputs | A Runnable task's output record, a Flowable task's `@Plugin(outputs = …)` record, one `@PropertyDoc` per component. A map component marked `@JsonAnyGetter` stands for keys not known in advance, such as the ids of a Flowable task's child Tasks. |
 
@@ -43,6 +43,7 @@ The file is deterministic: keys sorted at every level, plugins sorted by `id`, t
 | `kind` | string | `RUNNABLE` or `FLOWABLE` for a task type, `TRIGGER` for a trigger. |
 | `title` | string | The name readers see, such as `HTTP request`. |
 | `description` | string | What it does, in plain sentences. Code is written between backticks, as CommonMark code spans; nothing else is Markdown. |
+| `caution` | string or null | What a reader will see go wrong because the application does not yet do what the plugin describes, with a link to the issue that tracks it: one or two sentences whose only Markdown is code spans and links. The change that fixes the issue removes or rewrites it. Null for a plugin that works as described. |
 | `categories` | array of strings | Possibly empty. |
 | `version` | string | The plugin's own version. |
 | `deprecated` | boolean | |

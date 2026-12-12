@@ -18,6 +18,10 @@ import java.util.Map;
                 + "the trigger's `inputs` plus `payload`, the request's JSON body, `headers`, its headers without "
                 + "`Authorization` and cookies, and `receivedAt`, when it arrived, as an ISO-8601 instant. The "
                 + "request is answered 202 Accepted, with the Execution's id.",
+        caution = "Publishing a Workflow does not create its Webhook triggers yet, so there is no webhook URL to "
+                + "call ([#120](https://github.com/MedAfkir/workflow-automation/issues/120)). Once it does, a "
+                + "trigger with a `signatureSecret` will still refuse correctly signed requests with 401 "
+                + "([#121](https://github.com/MedAfkir/workflow-automation/issues/121)).",
         categories = {"trigger", "webhook"},
         examples = @Example(title = "Announce a deployment", code = """
                 namespace: demo

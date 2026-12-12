@@ -23,6 +23,8 @@ import java.util.Optional;
         version = "1.0.0",
         title = "Schedule",
         description = "Starts an Execution of the Workflow each time its cron expression matches, in its time zone.",
+        caution = "Publishing a Workflow does not create its Schedule triggers yet: nothing runs when the cron "
+                + "expression matches ([#120](https://github.com/MedAfkir/workflow-automation/issues/120)).",
         categories = {"trigger", "schedule"},
         examples = @Example(title = "Report every night at two", code = """
                 namespace: demo
