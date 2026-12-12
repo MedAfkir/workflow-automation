@@ -36,8 +36,11 @@ public class PluginCatalogService {
         Stream<PluginDescriptor> taskDescriptors = tasks.all().values().stream()
                 .map(p -> toDescriptor(p, schemaBuilder));
 
-        Stream<PluginDescriptor> triggerDescriptors = triggers.all().values().stream()
-                .map(p -> toDescriptor(p, schemaBuilder));
+        Stream<PluginDescriptor> triggerDescriptors = Stream.concat(
+                triggers.polled().values().stream()
+                        .map(p -> toTriggerDescriptor(p.meta(), p.configType(), schemaBuilder)),
+                triggers.webhooks().values().stream()
+                        .map(p -> toTriggerDescriptor(p.meta(), p.configType(), schemaBuilder)));
 
         List<PluginDescriptor> descriptors = Stream
                 .concat(taskDescriptors, triggerDescriptors)
@@ -66,9 +69,8 @@ public class PluginCatalogService {
                 schemaBuilder.buildSchema(p.inputType()));
     }
 
-    private static PluginDescriptor toDescriptor(
-            TriggerPluginRegistry.RegisteredPolledTrigger p, PluginSchemaBuilder schemaBuilder) {
-        Plugin meta = p.meta();
+    private static PluginDescriptor toTriggerDescriptor(
+            Plugin meta, Class<?> configType, PluginSchemaBuilder schemaBuilder) {
         return new PluginDescriptor(
                 meta.id(),
                 meta.version(),
@@ -77,7 +79,7 @@ public class PluginCatalogService {
                 List.of(meta.categories()),
                 meta.deprecated(),
                 meta.replacedBy().isBlank() ? null : meta.replacedBy(),
-                schemaBuilder.buildSchema(p.configType()));
+                schemaBuilder.buildSchema(configType));
     }
 
     private static String computeEtag(List<PluginDescriptor> descriptors) {
